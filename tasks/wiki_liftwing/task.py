@@ -8,12 +8,9 @@ Run it through the generic harness:
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from pathlib import Path
 
 from river import metrics
 
-from everbench.auto.config import AutoResearchConfig
-from everbench.auto.research import MetricConstraint, Objective
 from everbench.records import LabelInput, Observation
 from everbench.sources import SSESource
 from everbench.tasks import LabelPolicy, TaskDefinition
@@ -28,38 +25,6 @@ LEADERBOARD_PRIMARY_METRIC = "ROCAUC"
 EVENT_STREAM_URL = "https://stream.wikimedia.org/v2/stream/recentchange"
 LABEL_STREAM_URL = "https://stream.wikimedia.org/v2/stream/mediawiki.revision-tags-change"
 WIKI = "enwiki"
-
-AUTO_RESEARCH = AutoResearchConfig(
-    model_id="auto-river",
-    owner="everbench-auto",
-    seed_path=Path(__file__).with_name("auto") / "candidate.py",
-    objective=Objective(
-        metric=metrics.ROCAUC(),
-        min_improvement=0.01,
-        min_observations=100_000,
-        required_constraints=("prediction_time_ratio", "serialized_model_size"),
-        metric_constraints=(
-            MetricConstraint(name="log_loss_non_regression", metric=metrics.LogLoss(), max_regression=0.01),
-        ),
-    ),
-    context={
-        "problem_description": (
-            "Predict whether an English Wikipedia main-namespace edit receives the mw-reverted tag within 48 hours."
-        ),
-        "primary_metric": "ROCAUC (higher is better)",
-        "notes": [
-            "Positive labels are delayed and negatives mature after 48 hours.",
-            "The model receives the complete raw Wikimedia recent-change event mapping.",
-            "Logged-out editors may use temporary account names beginning with a tilde.",
-        ],
-    },
-    min_archive_observations=100_000,
-    # Explore several complete model programs in the single weekly run.
-    candidate_budget_per_week=6,
-    # Leave 50% growth headroom below the 32 MiB operational checkpoint
-    # ceiling. Stateful candidates must remain bounded after promotion.
-    max_candidate_model_bytes=16 * 1024 * 1024,
-)
 
 
 def event_id(*, event: dict) -> str | None:
@@ -127,5 +92,4 @@ TASK = TaskDefinition(
         SSESource(name="labels", url=LABEL_STREAM_URL, decode=reversions),
     ),
     label_policy=LabelPolicy(delay_seconds=48 * 60 * 60, default_label=0),
-    AUTO_RESEARCH=AUTO_RESEARCH,
 )

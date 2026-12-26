@@ -40,29 +40,6 @@ def archive_for_week(*, session: Session, task_name: str, event_date: date) -> A
     )
 
 
-def latest_complete_archive_week(*, session: Session, task_name: str, cutoff: datetime) -> date | None:
-    """Return the newest closed availability week whose rows are archived."""
-    dates = session.scalars(
-        select(ArchiveManifest.event_date)
-        .where(ArchiveManifest.task_name == task_name, ArchiveManifest.event_date <= cutoff.date() - timedelta(days=7))
-        .order_by(ArchiveManifest.event_date.desc())
-    )
-    for week_start in dates:
-        start, end = _week_bounds(week_start=week_start)
-        remaining = session.scalar(
-            select(BenchmarkEvent.event_id)
-            .where(
-                BenchmarkEvent.task_name == task_name,
-                BenchmarkEvent.inserted_at >= start,
-                BenchmarkEvent.inserted_at < end,
-            )
-            .limit(1)
-        )
-        if remaining is None:
-            return week_start
-    return None
-
-
 def next_archive_week(*, session: Session, task_name: str, cutoff: datetime) -> date | None:
     """Return the oldest UTC availability week old enough to archive."""
     earliest = session.scalar(

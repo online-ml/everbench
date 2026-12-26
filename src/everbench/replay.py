@@ -60,7 +60,7 @@ def replay(
     score: Callable[..., None],
     learn: Callable[..., None] | None,
 ) -> ReplayResult:
-    """Use River's delayed validation order for both backtests and research.
+    """Use River's delayed validation order for backtests.
 
     Only pending predictions are retained. A True answer marker distinguishes a
     resolution with an unavailable target from River's None question marker.

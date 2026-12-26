@@ -234,7 +234,6 @@ def test_recent_models_are_separated_without_medals(*, client: FlaskClient, monk
     recent_markup = response.text.split("Recently uploaded models", 1)[1]
     assert 'data-model-dialog-heading="recent"' in recent_markup
     assert "metric-medal" not in recent_markup
-    assert "Autonomous research" not in response.text
     assert response.text.count('class="leaderboard-model-column"') == 2
     assert response.text.count('class="leaderboard-predictions-column"') == 2
 

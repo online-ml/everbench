@@ -12,10 +12,6 @@ for task_name in ${EVERBENCH_TASK_NAMES:-wiki-liftwing}; do
 done
 everbench register-tasks "$@"
 
-if [ "${EVERBENCH_SCHEDULE_RESEARCH:-0}" = "1" ]; then
-    set -- "$@" --schedule-research
-fi
-
 everbench worker-all "$@" &
 worker_pid=$!
 gunicorn \

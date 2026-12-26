@@ -8,12 +8,9 @@ from sqlalchemy import func, select, text
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
-from everbench.auto import store as auto_store
-from everbench.auto.documentation import documented_source
 from everbench.schema import (
     JSON_TYPE,
     ArchiveManifest,
-    AutoExperiment,
     BenchmarkEvent,
     BenchmarkLabel,
     TaskRegistration,
@@ -126,42 +123,15 @@ def model_detail(*, session: Session, task_name: str, model_id: str) -> dict[str
                 """SELECT model.model_id,
                       model.owner,
                       model.created_at,
-                      artifact.metadata AS artifact_metadata,
-                      COALESCE(
-                          artifact.metadata ->> 'class_definition',
-                          artifact.metadata ->> 'source_code',
-                          ''
-                      ) AS class_definition,
+                      COALESCE(artifact.metadata ->> 'class_definition', '') AS class_definition,
                       COALESCE(artifact.metadata ->> 'class_name', 'pickle') AS class_name
                  FROM benchmark_models AS model
                  LEFT JOIN model_artifacts AS artifact ON artifact.artifact_id = model.artifact_id
                 WHERE model.task_name = :task_name AND model.model_id = :model_id AND model.active"""
-            ).columns(artifact_metadata=JSON_TYPE, created_at=UTCDateTime()),
+            ).columns(created_at=UTCDateTime()),
             {"task_name": task_name, "model_id": model_id},
         )
         .mappings()
         .one_or_none()
     )
-    if row is None:
-        return None
-    detail = dict(row)
-    metadata = detail.pop("artifact_metadata") or {}
-    is_auto_artifact = metadata.get("source") in {"auto-bootstrap", "auto-promotion"} or (
-        detail["owner"] == "everbench-auto" and "generation" in metadata and "source_code" in metadata
-    )
-    if is_auto_artifact:
-        counts = {
-            status: count
-            for status, count in session.execute(
-                select(AutoExperiment.status, func.count())
-                .where(AutoExperiment.task_name == task_name, AutoExperiment.model_id == model_id)
-                .group_by(AutoExperiment.status)
-            )
-        }
-        detail["class_definition"] = documented_source(
-            source=detail["class_definition"],
-            metadata=metadata,
-            experiments=auto_store.recent_experiments(session=session, task_name=task_name, model_id=model_id, limit=5),
-            counts=counts,
-        )
-    return detail
+    return dict(row) if row is not None else None

@@ -16,7 +16,7 @@ for task_name in ${EVERBENCH_TASK_NAMES:-wiki-liftwing}; do
 done
 .venv/bin/everbench register-tasks "$@"
 
-.venv/bin/everbench worker-all --schedule-research "$@" &
+.venv/bin/everbench worker-all "$@" &
 worker_pid=$!
 .venv/bin/gunicorn --bind "0.0.0.0:${PORT:-8000}" "everbench.api:create_app()" &
 web_pid=$!

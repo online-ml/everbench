@@ -11,7 +11,6 @@ dependencies = [
     "gunicorn>=23,<24",
     "httpx>=0.28,<1",
     "httpx-sse>=0.4,<0.5",
-    "openai>=3.7.0,<4.0.0",
     "pyarrow>=18,<20",
     "python-dotenv>=1.0,<2",
     "river>=0.23,<0.24",

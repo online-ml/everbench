@@ -14,12 +14,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from everbench import archive, archive_store, artifacts, event_store, model_store, reporting
-from everbench.auto import store as auto_store
-from everbench.auto.service import _reset_generation_metrics
 from everbench.config import CONFIG
 from everbench.db import make_session_factory
 from everbench.learner import learn_once
-from everbench.metrics import MetricTracker
 from everbench.models import PredictionUnavailable
 from everbench.records import Observation
 from everbench.schema import (
@@ -27,7 +24,6 @@ from everbench.schema import (
     Base,
     BenchmarkEvent,
     BenchmarkLabel,
-    MetricState,
     ModelEventState,
     ModelRegistration,
     ReadyLabel,
@@ -163,10 +159,7 @@ def test_archive_removes_predictions_before_events(
             archive_store.archive_for_week(session=session, task_name=task_name, event_date=manifests[0].event_date)
             == manifests[0]
         )
-        assert (
-            archive_store.latest_complete_archive_week(session=session, task_name=task_name, cutoff=datetime.now(UTC))
-            == week_start
-        )
+        assert manifests[0].event_date == week_start
         assert not archive_store.record_archive(
             session=session,
             content_sha256="f" * 64,
@@ -489,161 +482,6 @@ def test_deleted_model_ids_start_fresh_registrations(*, sessions: sessionmaker[S
         assert registration.model_id == "original"
 
 
-def test_model_detail_uses_autonomous_candidate_source(*, sessions: sessionmaker[Session]) -> None:
-    task_name = f"auto-source-test-{uuid4()}"
-    source = "def build_model():\n    return None\n"
-    with sessions.begin() as session:
-        payload = artifacts.dumps(model=WorkingModel())
-        artifact = model_store.store_artifact(
-            session=session,
-            payload=payload,
-            signature=artifacts.sign(payload=payload),
-            metadata={"source_code": source},
-        )
-        model_store.register_model(
-            session=session, task_name=task_name, model_id="auto", owner="test", artifact_id=artifact.artifact_id
-        )
-
-    with sessions() as session:
-        detail = reporting.model_detail(session=session, task_name=task_name, model_id="auto")
-
-    assert detail is not None
-    assert detail["class_definition"] == source
-
-
-def test_auto_promotion_starts_fresh_generation_metrics(*, sessions: sessionmaker[Session]) -> None:
-    task_name = f"auto-metric-generation-test-{uuid4()}"
-    task = cast(
-        TaskDefinition,
-        SimpleNamespace(
-            TASK_NAME=task_name,
-            PROBLEM_TYPE="binary_classification",
-            METRICS=(metrics.Accuracy(),),
-        ),
-    )
-    with sessions.begin() as session:
-        payload = artifacts.dumps(model=WorkingModel())
-        artifact = model_store.store_artifact(
-            session=session, payload=payload, signature=artifacts.sign(payload=payload), metadata={}
-        )
-        model_store.register_model(
-            session=session, task_name=task_name, model_id="auto", owner="test", artifact_id=artifact.artifact_id
-        )
-        event_store.add_events(
-            session=session,
-            task_name=task_name,
-            events=[
-                Observation(event_id="old-pending", timestamp=datetime.now(UTC).timestamp(), payload={"value": 1.0}),
-                Observation(event_id="old-scored", timestamp=datetime.now(UTC).timestamp(), payload={"value": 2.0}),
-            ],
-        )
-        event_store.add_predictions(
-            session=session,
-            task_name=task_name,
-            model_id="auto",
-            predictions={"old-pending": 0.5, "old-scored": 0.5},
-        )
-        event_store.add_metric_updates(session=session, task_name=task_name, model_id="auto", event_ids=["old-scored"])
-        tracker = MetricTracker.fresh(problem_type=task.PROBLEM_TYPE, prototypes=task.METRICS, predictions=2)
-        tracker.update(y_true=True, prediction=True)
-        model_store.save_metric_state(
-            session=session,
-            task_name=task_name,
-            model_id="auto",
-            definition=tracker.definition,
-            state=tracker.payload(),
-            predictions=tracker.predictions,
-            observations=tracker.observations,
-            values=tracker.values(),
-        )
-
-        _reset_generation_metrics(session=session, task=task, model_id="auto")
-
-    with sessions() as session:
-        state = session.get(MetricState, {"task_name": task_name, "model_id": "auto"})
-        assert state is not None
-        assert state.predictions == 0
-        assert state.observations == 0
-        assert state.values == {"Accuracy": 0.0}
-
-
-def test_auto_model_detail_updates_from_research_without_changing_champion(*, sessions: sessionmaker[Session]) -> None:
-    task_name = f"auto-documentation-test-{uuid4()}"
-    source = "def build_model():\n    return None\n"
-    with sessions.begin() as session:
-        payload = artifacts.dumps(model=WorkingModel())
-        artifact = model_store.store_artifact(
-            session=session,
-            payload=payload,
-            signature=artifacts.sign(payload=payload),
-            metadata={"source": "auto-bootstrap", "generation": 0, "source_code": source},
-        )
-        model_store.register_model(
-            session=session,
-            task_name=task_name,
-            model_id="auto",
-            owner="everbench-auto",
-            artifact_id=artifact.artifact_id,
-        )
-        model_store.save_pickle_snapshot(
-            session=session, task_name=task_name, model_id="auto", payload=payload, checkpoint_ready_sequence=0
-        )
-
-    with sessions() as session:
-        detail = reporting.model_detail(session=session, task_name=task_name, model_id="auto")
-        assert detail is not None
-        assert "generation 0" in detail["class_definition"]
-        assert "No research rounds have run yet" in detail["class_definition"]
-        champion = model_store.artifact(session=session, artifact_id=artifact.artifact_id)
-        assert champion is not None
-        assert champion.metadata_["source"] == "auto-bootstrap"
-
-    # Artifacts checkpointed before source metadata was preserved still carry
-    # enough ownership and generation metadata to be recognized as autonomous.
-    with sessions.begin() as session:
-        champion = model_store.artifact(session=session, artifact_id=artifact.artifact_id)
-        assert champion is not None
-        champion.metadata_ = {**champion.metadata_, "source": "worker-snapshot"}
-
-    with sessions.begin() as session:
-        experiment = auto_store.begin_experiment(
-            session=session,
-            task_name=task_name,
-            model_id="auto",
-            parent_generation=0,
-            researcher="researcher",
-            research_summary={},
-            comparison_start_sequence=1,
-            comparison_end_sequence=10,
-            champion_artifact_id=artifact.artifact_id,
-        )
-        session.flush()
-        experiment_id = experiment.experiment_id
-
-    with sessions() as session:
-        detail = reporting.model_detail(session=session, task_name=task_name, model_id="auto")
-        assert detail is not None
-        assert "1 running" in detail["class_definition"]
-        assert "exploring candidates against generation 0" in detail["class_definition"]
-
-    with sessions.begin() as session:
-        experiment = auto_store.latest_experiment(session=session, task_name=task_name, model_id="auto")
-        assert experiment is not None and experiment.experiment_id == experiment_id
-        auto_store.finish_experiment(experiment=experiment, status="rejected", hypothesis="Try richer features.")
-
-    with sessions() as session:
-        detail = reporting.model_detail(session=session, task_name=task_name, model_id="auto")
-        assert detail is not None
-        assert "1 rejected" in detail["class_definition"]
-        assert "Try richer features" in detail["class_definition"]
-        assert "No research round is currently running" in detail["class_definition"]
-        assert detail["class_definition"].endswith(source)
-        champion = model_store.artifact(session=session, artifact_id=artifact.artifact_id)
-        assert champion is not None
-        assert champion.metadata_["source"] == "worker-snapshot"
-        assert champion.metadata_["source_code"] == source
-
-
 def test_event_completion_requires_a_model_checkpoint(*, sessions: sessionmaker[Session]) -> None:
     task_name = f"checkpoint-test-{uuid4()}"
     event_id = "event"
@@ -962,54 +800,6 @@ def test_forecast_target_window(*, sessions: sessionmaker[Session], seconds: int
             )
             session.refresh(label)
             assert label.y == 3
-
-
-def test_new_generation_does_not_replay_old_live_training(*, sessions: sessionmaker[Session]) -> None:
-    task_name = f"generation-boundary-{uuid4()}"
-    with sessions.begin() as session:
-        payload = artifacts.dumps(model=WorkingModel())
-        artifact = model_store.store_artifact(
-            session=session, payload=payload, signature=artifacts.sign(payload=payload), metadata={}
-        )
-        registration, _ = model_store.register_model(
-            session=session, task_name=task_name, model_id="model", owner="test", artifact_id=artifact.artifact_id
-        )
-        session.flush()
-        event_store.add_events(
-            session=session,
-            task_name=task_name,
-            events=[Observation(event_id="old", timestamp=datetime.now(UTC).timestamp(), payload={})],
-        )
-        event_store.add_labels(
-            session=session, task_name=task_name, labels=[event_store.LabelInput(event_id="old", y=1, reason="test")]
-        )
-        event_store.add_predictions(session=session, task_name=task_name, model_id="model", predictions={"old": 0.5})
-        event_store.add_trainings(session=session, task_name=task_name, model_id="model", event_ids=["old"])
-        frontier = model_store.start_live_generation(session=session, registration=registration)
-        model_store.save_pickle_snapshot(
-            session=session, task_name=task_name, model_id="model", payload=payload, checkpoint_ready_sequence=frontier
-        )
-        assert (
-            list(
-                model_store.trained_examples_since_checkpoint(
-                    session=session, task_name=task_name, model_id="model", checkpoint_ready_sequence=0
-                )
-            )
-            == []
-        )
-        event_store.add_events(
-            session=session,
-            task_name=task_name,
-            events=[Observation(event_id="new", timestamp=datetime.now(UTC).timestamp(), payload={})],
-        )
-        pending = event_store.events_after_cursor(
-            session=session,
-            task_name=task_name,
-            model_id="model",
-            cursor_sequence=registration.prediction_cursor_sequence,
-            start_sequence=registration.start_sequence,
-        )
-        assert [row.event_id for row in pending] == ["new"]
 
 
 def test_restart_preserves_learning_before_pause_and_skips_disabled_targets(
