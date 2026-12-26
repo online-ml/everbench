@@ -33,19 +33,23 @@ def test_dashboard_lists_known_tasks(*, client: FlaskClient) -> None:
 
 
 def test_homepage_renders_weekly_rocauc_by_model(*, client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    prior, current = date(2026, 12, 14), date(2026, 12, 21)
+    missing, prior, current = date(2026, 12, 21), date(2026, 12, 28), date(2027, 1, 4)
     monkeypatch.setattr(reporting, "task_names", lambda session: ["wiki-liftwing"])
     monkeypatch.setattr(
         weekly,
         "leaderboard",
         lambda **kwargs: {
-            "weeks": [current, prior],
+            "weeks": [current, prior, missing],
+            "current_week": current,
             "ranking_week": prior,
             "rows": [
                 {
                     "model_id": "test-editor",
                     "created_at": datetime(2026, 12, 13, tzinfo=UTC),
-                    "scores": {prior: {"rocauc": 0.8532, "observations": 128}},
+                    "scores": {
+                        prior: {"rocauc": 0.8532, "observations": 128},
+                        current: {"rocauc": 0.812, "observations": 48},
+                    },
                 }
             ],
         },
@@ -53,9 +57,10 @@ def test_homepage_renders_weekly_rocauc_by_model(*, client: FlaskClient, monkeyp
     response = client.get("/")
 
     assert response.status_code == 200
-    assert "Live ROCAUC by UTC observation week" in response.text
-    assert '<time datetime="2026-12-21">Dec 21</time>' in response.text
-    assert '<time datetime="2026-12-14">Dec 14</time>' in response.text
+    assert "Live ROCAUC by UTC scoring week" in response.text
+    assert '<time datetime="2027-01-04" title="Week of 2027-01-04 UTC">W1</time>' in response.text
+    assert '<time datetime="2026-12-28" title="Week of 2026-12-28 UTC">W53</time>' in response.text
+    assert '<td class="week-in-progress" title="48 scored observations">0.812</td>' in response.text
     assert "test-editor" in response.text
     assert '<td title="128 scored observations">0.853</td>' in response.text
     assert 'aria-label="Score unavailable"' in response.text

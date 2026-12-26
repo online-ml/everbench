@@ -305,7 +305,7 @@ def ready_labels_after_cursor(
     rows = session.execute(
         text(
             """SELECT ready.sequence, ready.event_id, label.y AS target, label.available_at, event.sequence AS event_sequence,
-                      event.inserted_at AS event_available_at, state.prediction, state.prediction_status,
+                      state.prediction, state.prediction_status,
                       state.evaluated_at IS NOT NULL AS evaluated, state.trained_at IS NOT NULL AS trained
                  FROM benchmark_ready_labels AS ready
                  JOIN benchmark_events AS event USING (task_name, event_id)
@@ -318,7 +318,7 @@ def ready_labels_after_cursor(
                   AND event.sequence >= :start_sequence
                 ORDER BY ready.sequence
                 LIMIT :limit"""
-        ).columns(target=JSON_TYPE, prediction=JSON_TYPE, available_at=UTCDateTime(), event_available_at=UTCDateTime()),
+        ).columns(target=JSON_TYPE, prediction=JSON_TYPE, available_at=UTCDateTime()),
         {
             "task_name": task_name,
             "model_id": model_id,
@@ -350,7 +350,14 @@ def add_trainings(
     )
 
 
-def add_metric_updates(*, session: Session, task_name: str, model_id: str, event_ids: list[str]) -> None:
+def add_metric_updates(
+    *,
+    session: Session,
+    task_name: str,
+    model_id: str,
+    event_ids: list[str],
+    evaluated_at: datetime | None = None,
+) -> None:
     if event_ids:
         session.execute(
             update(ModelEventState)
@@ -361,7 +368,7 @@ def add_metric_updates(*, session: Session, task_name: str, model_id: str, event
                 ModelEventState.prediction_status == "predicted",
                 ModelEventState.evaluated_at.is_(None),
             )
-            .values(evaluated_at=func.now())
+            .values(evaluated_at=evaluated_at if evaluated_at is not None else func.now())
         )
 
 

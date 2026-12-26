@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pickle
-from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import select
@@ -26,40 +25,36 @@ def record_scores(
     task: TaskDefinition,
     registration: ModelRegistration,
     observations: list[ReadyObservation],
+    scored_at: datetime,
 ) -> None:
-    """Persist the same scored predictions as the live learner, grouped by UTC week."""
+    """Persist scores in the UTC week when the learner evaluates the batch."""
     if not observations:
         return
     prototype = next((metric for metric in task.METRICS if type(metric).__name__ == "ROCAUC"), None)
     if prototype is None:
         return
-    by_week = defaultdict(list)
+    key = {
+        "task_name": registration.task_name,
+        "week_start": _week_start(timestamp=scored_at),
+        "model_id": registration.model_id,
+        "model_created_at": registration.created_at,
+    }
+    score = session.get(WeeklyModelScore, key)
+    if score is None:
+        score = WeeklyModelScore(**key, observations=0, positives=0)
+        session.add(score)
+        metric = prototype.clone()
+    else:
+        metric = pickle.loads(score.state)
     for observation in observations:
-        by_week[_week_start(timestamp=observation.event_available_at)].append(observation)
-
-    for week_start, batch in by_week.items():
-        key = {
-            "task_name": registration.task_name,
-            "week_start": week_start,
-            "model_id": registration.model_id,
-            "model_created_at": registration.created_at,
-        }
-        score = session.get(WeeklyModelScore, key)
-        if score is None:
-            score = WeeklyModelScore(**key, observations=0, positives=0)
-            session.add(score)
-            metric = prototype.clone()
-        else:
-            metric = pickle.loads(score.state)
-        for observation in batch:
-            target, prediction = metric_inputs_for(
-                task=task, metric=metric, y_true=observation.target, prediction=observation.prediction
-            )
-            metric.update(target, prediction)
-            score.positives += bool(target)
-        score.observations += len(batch)
-        score.rocauc = float(metric.get()) if 0 < score.positives < score.observations else None
-        score.state = pickle.dumps(metric, protocol=pickle.HIGHEST_PROTOCOL)
+        target, prediction = metric_inputs_for(
+            task=task, metric=metric, y_true=observation.target, prediction=observation.prediction
+        )
+        metric.update(target, prediction)
+        score.positives += bool(target)
+    score.observations += len(observations)
+    score.rocauc = float(metric.get()) if 0 < score.positives < score.observations else None
+    score.state = pickle.dumps(metric, protocol=pickle.HIGHEST_PROTOCOL)
 
 
 def leaderboard(*, session: Session, task_name: str, now: datetime) -> dict:
@@ -101,4 +96,4 @@ def leaderboard(*, session: Session, task_name: str, now: datetime) -> dict:
             }
         )
     rows.sort(key=lambda row: (row["rank"], row["model_id"], row["created_at"]))
-    return {"weeks": weeks, "ranking_week": ranking_week, "rows": rows}
+    return {"weeks": weeks, "current_week": current, "ranking_week": ranking_week, "rows": rows}

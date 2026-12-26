@@ -7,6 +7,7 @@ import threading
 import time
 from contextlib import nullcontext
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
@@ -290,13 +291,17 @@ def _process_resolutions(
             prediction=row.prediction,
             inputs_for=partial(metric_inputs_for, task=task),
         )
-    weekly.record_scores(session=session, task=task, registration=registration, observations=evaluable)
+    scored_at = datetime.now(UTC)
+    weekly.record_scores(
+        session=session, task=task, registration=registration, observations=evaluable, scored_at=scored_at
+    )
     # Unavailable targets settle the prediction without contributing a score.
     event_store.add_metric_updates(
         session=session,
         task_name=task.TASK_NAME,
         model_id=registration.model_id,
         event_ids=[row.event_id for row in predicted],
+        evaluated_at=scored_at,
     )
     untrained = [row for row in resolutions if not row.trained]
     learnable = [row for row in untrained if row.target is not None]

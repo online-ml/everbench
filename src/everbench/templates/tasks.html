@@ -9,12 +9,14 @@
       {% if weekly_scores.rows %}
         <div class="table-scroll">
           <table class="weekly-leaderboard">
-            <caption>Live ROCAUC by UTC observation week</caption>
+            <caption>Live ROCAUC by UTC scoring week. Current week scores are italicized.</caption>
             <thead>
               <tr>
                 <th scope="col">Model</th>
                 {% for week in weekly_scores.weeks %}
-                  <th scope="col"{% if week == weekly_scores.ranking_week %} aria-sort="descending"{% endif %}><time datetime="{{ week.isoformat() }}">{{ week.strftime('%b %d') }}</time></th>
+                  <th scope="col"{% if week == weekly_scores.ranking_week %} aria-sort="descending"{% endif %}{% if week == weekly_scores.current_week %} class="week-in-progress"{% endif %}>
+                    <time datetime="{{ week.isoformat() }}" title="Week of {{ week.isoformat() }} UTC">W{{ week.isocalendar().week }}</time>
+                  </th>
                 {% endfor %}
               </tr>
             </thead>
@@ -25,7 +27,7 @@
                   {% for week in weekly_scores.weeks %}
                     {% set score = model.scores.get(week) %}
                     {% if score and score.rocauc is not none %}
-                      <td title="{{ score.observations|number }} scored observations">{{ "%.3f"|format(score.rocauc) }}</td>
+                      <td{% if week == weekly_scores.current_week %} class="week-in-progress"{% endif %} title="{{ score.observations|number }} scored observations">{{ "%.3f"|format(score.rocauc) }}</td>
                     {% else %}
                       <td class="muted" aria-label="Score unavailable">—</td>
                     {% endif %}

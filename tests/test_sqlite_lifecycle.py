@@ -417,11 +417,16 @@ def test_prediction_unavailable_skips_only_one_event(*, sessions: sessionmaker[S
         assert predicted is not None and predicted.prediction_status == "predicted"
 
 
-def test_weekly_rocauc_uses_observation_week_and_survives_model_removal(*, sessions: sessionmaker[Session]) -> None:
+def test_weekly_rocauc_uses_scoring_week_and_survives_model_removal(
+    *, sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from everbench import learner
+
     task = replace(load_task(path="tasks/wiki_liftwing/task.py"), TASK_NAME=f"weekly-rocauc-{uuid4()}")
     sunday = datetime(2026, 12, 20, 23, 59, tzinfo=UTC)
     monday = sunday + timedelta(minutes=1)
-    events = {"positive": sunday, "negative": sunday, "unknown": sunday, "new-week": monday}
+    clock = SimpleNamespace(now=lambda tz: sunday)
+    monkeypatch.setattr(learner, "datetime", clock)
     with sessions.begin() as session:
         payload = artifacts.dumps(model=WorkingModel())
         artifact = model_store.store_artifact(
@@ -430,31 +435,44 @@ def test_weekly_rocauc_uses_observation_week_and_survives_model_removal(*, sessi
         model_store.register_model(
             session=session, task_name=task.TASK_NAME, model_id="weekly", owner="test", artifact_id=artifact.artifact_id
         )
+        observed_at = sunday - timedelta(hours=12)
+        event_ids = ("positive", "negative", "unknown", "late")
         event_store.add_events(
             session=session,
             task_name=task.TASK_NAME,
             events=[
-                Observation(event_id=event_id, timestamp=when.timestamp(), payload={})
-                for event_id, when in events.items()
+                Observation(event_id=event_id, timestamp=observed_at.timestamp(), payload={}) for event_id in event_ids
             ],
         )
-        for event_id, when in events.items():
+        for event_id in event_ids:
             event = session.get(BenchmarkEvent, (task.TASK_NAME, event_id))
             assert event is not None
-            event.inserted_at = when
+            event.inserted_at = observed_at
+        learn_once(session=session, task=task)
+        event_store.add_labels(
+            session=session,
+            task_name=task.TASK_NAME,
+            labels=[
+                event_store.LabelInput(event_id="positive", y=1, reason="test", available_at=sunday),
+                event_store.LabelInput(event_id="negative", y=0, reason="test", available_at=sunday),
+            ],
+        )
         learn_once(session=session, task=task)
 
+    clock.now = lambda tz: monday
     with sessions.begin() as session:
         event_store.add_labels(
             session=session,
             task_name=task.TASK_NAME,
             labels=[
-                event_store.LabelInput(event_id=event_id, y=target, reason="test", available_at=monday)
-                for event_id, target in [("positive", 1), ("negative", 0), ("unknown", None), ("new-week", 1)]
+                event_store.LabelInput(event_id="late", y=1, reason="test", available_at=sunday),
+                event_store.LabelInput(event_id="unknown", y=None, reason="test", available_at=sunday),
             ],
         )
         learn_once(session=session, task=task)
         learn_once(session=session, task=task)
+        late = session.get(ModelEventState, (task.TASK_NAME, "late", "weekly"))
+        assert late is not None and late.evaluated_at == monday
         assert model_store.delete_model(session=session, task_name=task.TASK_NAME, model_id="weekly")
 
     with sessions() as session:

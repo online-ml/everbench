@@ -220,7 +220,7 @@ class MetricState(Base):
 
 
 class WeeklyModelScore(Base):
-    """Live ROCAUC grouped by observation week and model registration."""
+    """Live ROCAUC grouped by scoring week and model registration."""
 
     __tablename__ = "benchmark_weekly_scores"
 

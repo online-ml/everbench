@@ -33,17 +33,16 @@ def upgrade() -> None:
     connection = op.get_bind()
     rows = connection.execute(
         sa.text("""
-            SELECT date(event.inserted_at, 'weekday 0', '-6 days') AS week_start,
+            SELECT date(state.evaluated_at, 'weekday 0', '-6 days') AS week_start,
                    model.model_id, model.created_at,
                    json_extract(label.y, '$') AS target,
                    json_extract(state.prediction, '$') AS prediction
-            FROM benchmark_events AS event
-            JOIN benchmark_model_events AS state USING (task_name, event_id)
+            FROM benchmark_model_events AS state
             JOIN benchmark_labels AS label USING (task_name, event_id)
             JOIN benchmark_models AS model ON model.task_name = state.task_name AND model.model_id = state.model_id
-            WHERE event.task_name = 'wiki-liftwing'
-              AND event.inserted_at >= date('now', 'weekday 0', '-55 days')
-              AND state.prediction_status = 'predicted' AND state.evaluated_at IS NOT NULL
+            WHERE state.task_name = 'wiki-liftwing'
+              AND state.evaluated_at >= date('now', 'weekday 0', '-55 days')
+              AND state.prediction_status = 'predicted' AND NOT state.training_skipped
               AND json_type(label.y) IN ('integer', 'true', 'false')
               AND json_type(state.prediction) IN ('real', 'integer', 'true', 'false')
         """),
