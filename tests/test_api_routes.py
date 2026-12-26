@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -32,13 +33,28 @@ def test_dashboard_lists_known_tasks(*, client: FlaskClient) -> None:
     assert 'href="/tasks/dummy"' in response.text
 
 
-def test_homepage_renders_weekly_rocauc_by_model(*, client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("task_name", "metric_name", "bigger_is_better"),
+    [("wiki-liftwing", "ROCAUC", True), ("dummy", "LogLoss", False)],
+)
+def test_homepage_renders_configured_weekly_metric(
+    *, client: FlaskClient, monkeypatch: pytest.MonkeyPatch, task_name: str, metric_name: str, bigger_is_better: bool
+) -> None:
     missing, prior, current = date(2026, 12, 21), date(2026, 12, 28), date(2027, 1, 4)
-    monkeypatch.setattr(reporting, "task_names", lambda session: ["wiki-liftwing"])
+    task_directory = task_name.replace("-", "_")
+    task = load_task(path=f"tasks/{task_directory}/task.py")
+    if task_name == "dummy":
+        task = replace(task, METRICS=(metrics.LogLoss(),), WEEKLY_LEADERBOARD_METRIC=metric_name)
+    monkeypatch.setattr(reporting, "task_names", lambda session: [task_name])
+    monkeypatch.setattr(
+        api, "load_task", lambda *, path: task if path.parent.name == task_directory else load_task(path=path)
+    )
     monkeypatch.setattr(
         weekly,
         "leaderboard",
         lambda **kwargs: {
+            "metric_name": metric_name,
+            "bigger_is_better": bigger_is_better,
             "weeks": [current, prior, missing],
             "year_spans": [(2027, 1), (2026, 2)],
             "current_week": current,
@@ -48,8 +64,8 @@ def test_homepage_renders_weekly_rocauc_by_model(*, client: FlaskClient, monkeyp
                     "model_id": "test-editor",
                     "created_at": datetime(2026, 12, 13, tzinfo=UTC),
                     "scores": {
-                        prior: {"rocauc": 0.8532, "observations": 128},
-                        current: {"rocauc": 0.812, "observations": 48},
+                        prior: {"value": 0.8532, "observations": 128},
+                        current: {"value": 0.812, "observations": 48},
                     },
                 }
             ],
@@ -58,7 +74,10 @@ def test_homepage_renders_weekly_rocauc_by_model(*, client: FlaskClient, monkeyp
     response = client.get("/")
 
     assert response.status_code == 200
-    assert "Live ROCAUC by UTC scoring week" in response.text
+    assert f"Live {metric_name} by UTC scoring week" in response.text
+    assert f'href="/tasks/{task_name}"' in response.text
+    direction = "descending" if bigger_is_better else "ascending"
+    assert f'aria-sort="{direction}"' in response.text
     assert response.text.count('<th scope="colgroup" colspan="1">2027</th>') == 1
     assert response.text.count('<th scope="colgroup" colspan="2">2026</th>') == 1
     assert '<time datetime="2027-01-04" title="Week of 2027-01-04 UTC">W1</time>' in response.text

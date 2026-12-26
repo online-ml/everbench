@@ -37,7 +37,7 @@ from everbench.db import make_session_factory
 from everbench.metrics import metric_definition
 from everbench.models import PickledModel, validate_model
 from everbench.records import LabelledExample
-from everbench.tasks import TaskDefinition, load_task_named
+from everbench.tasks import TaskDefinition, load_task, load_task_named, task_paths
 
 
 def format_duration(seconds: float) -> str:  # noqa: PLR0917 -- external positional protocol
@@ -286,12 +286,15 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
     def dashboard() -> str:
         session = _session()
         tasks = reporting.task_names(session=session)
-        scores = (
-            weekly.leaderboard(session=session, task_name="wiki-liftwing", now=datetime.now(UTC))
-            if "wiki-liftwing" in tasks
-            else None
-        )
-        return render_template("tasks.html", tasks=tasks, weekly_scores=scores)
+        now = datetime.now(UTC)
+        definitions = (load_task(path=path) for path in task_paths(directory="tasks"))
+        boards = {
+            task.TASK_NAME: weekly.leaderboard(session=session, task=task, now=now)
+            for task in definitions
+            if task.TASK_NAME in tasks and task.WEEKLY_LEADERBOARD_METRIC is not None
+        }
+        remaining = [task_name for task_name in tasks if task_name not in boards]
+        return render_template("tasks.html", tasks=remaining, weekly_boards=boards)
 
     @app.get("/api")
     def api_documentation() -> str:

@@ -220,18 +220,18 @@ class MetricState(Base):
 
 
 class WeeklyModelScore(Base):
-    """Live ROCAUC grouped by scoring week and model registration."""
+    """Live metric state for one scoring week and model registration."""
 
     __tablename__ = "benchmark_weekly_scores"
 
     task_name: Mapped[str] = mapped_column(String, primary_key=True)
+    metric_name: Mapped[str] = mapped_column(String, primary_key=True)
     week_start: Mapped[date] = mapped_column(Date, primary_key=True)
     model_id: Mapped[str] = mapped_column(String, primary_key=True)
     model_created_at: Mapped[datetime] = mapped_column(UTCDateTime(), primary_key=True)
     state: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     observations: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    positives: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    rocauc: Mapped[float | None]
+    value: Mapped[float | None]
 
 
 class ModelRegistration(Base):

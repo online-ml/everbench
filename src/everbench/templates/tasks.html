@@ -3,13 +3,13 @@
 {% block content %}
   <h1>everbench</h1>
   <p class="introduction">This is a collection of benchmarks for evaluating machine learning models on infinite streaming tasks. See <a href="https://github.com/online-ml/everbench">source code</a> and <a href="{{ url_for('api_documentation') }}">API documentation</a>.</p>
-  {% if weekly_scores %}
+  {% for task_name, weekly_scores in weekly_boards.items() %}
     <section>
-      <h2><a href="{{ url_for('task_dashboard', task_name='wiki-liftwing') }}">Wiki LiftWing</a></h2>
+      <h2><a href="{{ url_for('task_dashboard', task_name=task_name) }}">{{ task_name|replace('-', ' ')|title }}</a></h2>
       {% if weekly_scores.rows %}
         <div class="table-scroll">
           <table class="weekly-leaderboard">
-            <caption>Live ROCAUC by UTC scoring week. Current week scores are italicized.</caption>
+            <caption>Live {{ weekly_scores.metric_name }} by UTC scoring week. Current week scores are italicized.</caption>
             <colgroup></colgroup>
             {% for year, span in weekly_scores.year_spans %}
               <colgroup span="{{ span }}"></colgroup>
@@ -23,7 +23,7 @@
               </tr>
               <tr>
                 {% for week in weekly_scores.weeks %}
-                  <th scope="col"{% if week == weekly_scores.ranking_week %} aria-sort="descending"{% endif %}{% if week == weekly_scores.current_week %} class="week-in-progress"{% endif %}>
+                  <th scope="col"{% if week == weekly_scores.ranking_week %} aria-sort="{{ 'descending' if weekly_scores.bigger_is_better else 'ascending' }}"{% endif %}{% if week == weekly_scores.current_week %} class="week-in-progress"{% endif %}>
                     <time datetime="{{ week.isoformat() }}" title="Week of {{ week.isoformat() }} UTC">W{{ week.isocalendar().week }}</time>
                   </th>
                 {% endfor %}
@@ -35,8 +35,8 @@
                   <th scope="row" title="Registered {{ model.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ model.model_id }}</th>
                   {% for week in weekly_scores.weeks %}
                     {% set score = model.scores.get(week) %}
-                    {% if score and score.rocauc is not none %}
-                      <td{% if week == weekly_scores.current_week %} class="week-in-progress"{% endif %} title="{{ score.observations|number }} scored observations">{{ "%.3f"|format(score.rocauc) }}</td>
+                    {% if score and score.value is not none %}
+                      <td{% if week == weekly_scores.current_week %} class="week-in-progress"{% endif %} title="{{ score.observations|number }} scored observations">{{ "%.3f"|format(score.value) }}</td>
                     {% else %}
                       <td class="muted" aria-label="Score unavailable">—</td>
                     {% endif %}
@@ -47,18 +47,17 @@
           </table>
         </div>
       {% else %}
-        <p class="muted">No weekly ROCAUC scores yet.</p>
+        <p class="muted">No weekly {{ weekly_scores.metric_name }} scores yet.</p>
       {% endif %}
     </section>
-  {% endif %}
-  {% set other_tasks = tasks | reject('equalto', 'wiki-liftwing') | list %}
-  {% if other_tasks %}
+  {% endfor %}
+  {% if tasks %}
     <ul class="task-list">
-      {% for task in other_tasks %}
+      {% for task in tasks %}
         <li><a href="{{ url_for('task_dashboard', task_name=task) }}">{{ task }}</a></li>
       {% endfor %}
     </ul>
-  {% elif not tasks %}
+  {% elif not weekly_boards %}
     <p class="muted">No task has produced operational data yet.</p>
   {% endif %}
 {% endblock %}

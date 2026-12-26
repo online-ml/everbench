@@ -18,7 +18,7 @@ from everbench.config import CONFIG
 from everbench.db import make_session_factory
 from everbench.learner import learn_once
 from everbench.models import PredictionUnavailable
-from everbench.records import Observation
+from everbench.records import Observation, ReadyObservation
 from everbench.schema import (
     ArchiveManifest,
     Base,
@@ -28,6 +28,7 @@ from everbench.schema import (
     ModelRegistration,
     ReadyLabel,
     TaskRegistration,
+    WeeklyModelScore,
 )
 from everbench.tasks import LabelPolicy, TaskDefinition, load_task
 
@@ -309,7 +310,7 @@ def test_failed_model_does_not_block_healthy_model(
         PROBLEM_TYPE="binary_classification",
         METRICS=(metrics.Accuracy(),),
         metric_inputs_for=None,
-        weekly_rocauc=False,
+        weekly_metric=None,
     )
     with sessions.begin() as session:
         for model_id, model in (("broken", BrokenModel()), ("working", WorkingModel())):
@@ -421,8 +422,7 @@ def test_prediction_unavailable_skips_only_one_event(*, sessions: sessionmaker[S
         )
         results = learn_once(session=session, task=task)
         assert results[0].evaluated == 1
-        view = weekly.leaderboard(session=session, task_name=task_name, now=datetime.now(UTC))
-        assert not view["rows"][0]["scores"]
+        assert session.scalar(select(WeeklyModelScore).where(WeeklyModelScore.task_name == task_name)) is None
 
 
 def test_weekly_rocauc_uses_scoring_week_and_survives_model_removal(
@@ -484,13 +484,57 @@ def test_weekly_rocauc_uses_scoring_week_and_survives_model_removal(
         assert model_store.delete_model(session=session, task_name=task.TASK_NAME, model_id="weekly")
 
     with sessions() as session:
-        view = weekly.leaderboard(session=session, task_name=task.TASK_NAME, now=monday)
+        view = weekly.leaderboard(session=session, task=task, now=monday)
         assert view["year_spans"] == [(2026, 1), (2025, 7)]
         assert len(view["rows"]) == 1
         assert view["rows"][0]["scores"] == {
-            (monday - timedelta(days=7)).date(): {"rocauc": 0.5, "observations": 2},
-            monday.date(): {"rocauc": None, "observations": 1},
+            (monday - timedelta(days=7)).date(): {"value": 0.5, "observations": 2},
+            monday.date(): {"value": None, "observations": 1},
         }
+
+
+def test_weekly_leaderboard_ranks_the_configured_metric(*, sessions: sessionmaker[Session]) -> None:
+    task = replace(
+        load_task(path="tasks/dummy/task.py"),
+        TASK_NAME=f"weekly-log-loss-{uuid4()}",
+        METRICS=(metrics.Accuracy(), metrics.LogLoss()),
+        WEEKLY_LEADERBOARD_METRIC="LogLoss",
+    )
+    now = datetime.now(UTC)
+    with sessions.begin() as session:
+        for model_id, prediction in [("a-higher-loss", 0.9), ("b-lower-loss", 0.1)]:
+            registration, _ = model_store.register_model(
+                session=session, task_name=task.TASK_NAME, model_id=model_id, owner="test", artifact_id="fixture"
+            )
+            session.flush()
+            weekly.record_scores(
+                session=session,
+                task=task,
+                registration=registration,
+                scored_at=now,
+                observations=[
+                    ReadyObservation(
+                        sequence=1,
+                        event_id="retained",
+                        event_sequence=1,
+                        available_at=now,
+                        target=0,
+                        prediction=prediction,
+                        prediction_status="predicted",
+                        evaluated=False,
+                        trained=False,
+                    )
+                ],
+            )
+        view = weekly.leaderboard(session=session, task=task, now=now)
+        assert view["metric_name"] == "LogLoss"
+        assert not view["bigger_is_better"]
+        assert [row["model_id"] for row in view["rows"]] == ["b-lower-loss", "a-higher-loss"]
+        assert view["rows"][0]["scores"][view["current_week"]]["value"] < 0.2
+        names = session.scalars(
+            select(WeeklyModelScore.metric_name).where(WeeklyModelScore.task_name == task.TASK_NAME).distinct()
+        )
+        assert list(names) == ["LogLoss"]
 
 
 def test_learner_does_not_hold_writer_lock_during_prediction(
@@ -507,7 +551,7 @@ def test_learner_does_not_hold_writer_lock_during_prediction(
             PROBLEM_TYPE="binary_classification",
             METRICS=(metrics.Accuracy(),),
             metric_inputs_for=None,
-            weekly_rocauc=False,
+            weekly_metric=None,
         ),
     )
     with sessions.begin() as session:

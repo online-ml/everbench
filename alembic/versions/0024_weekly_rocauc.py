@@ -1,4 +1,4 @@
-"""Store weekly ROCAUC and import scores for retained Wiki LiftWing predictions.
+"""Store weekly metrics and backfill Wiki LiftWing ROCAUC.
 
 Revision ID: 0024_weekly_rocauc
 Revises: 0023_remove_auto_research
@@ -22,13 +22,13 @@ def upgrade() -> None:
     scores = op.create_table(
         "benchmark_weekly_scores",
         sa.Column("task_name", sa.String(), primary_key=True),
+        sa.Column("metric_name", sa.String(), primary_key=True),
         sa.Column("week_start", sa.Date(), primary_key=True),
         sa.Column("model_id", sa.String(), primary_key=True),
         sa.Column("model_created_at", sa.DateTime(), primary_key=True),
         sa.Column("state", sa.LargeBinary(), nullable=False),
         sa.Column("observations", sa.BigInteger(), nullable=False),
-        sa.Column("positives", sa.BigInteger(), nullable=False),
-        sa.Column("rocauc", sa.Float()),
+        sa.Column("value", sa.Float()),
     )
     connection = op.get_bind()
     rows = connection.execute(
@@ -61,13 +61,13 @@ def upgrade() -> None:
         connection.execute(
             scores.insert().values(
                 task_name="wiki-liftwing",
+                metric_name="ROCAUC",
                 week_start=date.fromisoformat(week_start),
                 model_id=model_id,
                 model_created_at=datetime.fromisoformat(created_at),
-                state=pickle.dumps(metric, protocol=pickle.HIGHEST_PROTOCOL),
+                state=pickle.dumps((metric, positives), protocol=pickle.HIGHEST_PROTOCOL),
                 observations=observations,
-                positives=positives,
-                rocauc=float(metric.get()) if 0 < positives < observations else None,
+                value=float(metric.get()) if 0 < positives < observations else None,
             )
         )
 

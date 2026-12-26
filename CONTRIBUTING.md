@@ -48,4 +48,6 @@ Use keyword-only parameters for application functions and constructors: `def col
 
 A task exports one `TASK = TaskDefinition(...)`. Its sources yield `Observation` and `LabelInput` records; the collector handles persistence. `LabelPolicy` defines a target horizon, matching tolerance and deadline default. A known target of zero is distinct from an unavailable target (`None`); absence of a resolution means the target is still pending. Task modules contain feed parsing and target rules, while shared modules handle database state, learning and archive replay.
 
+Set `WEEKLY_LEADERBOARD_METRIC` to a name from `METRICS` to show that metric on the homepage. Weekly scores use the UTC week when the learner evaluates the labels.
+
 The learner predicts pending observations, processes resolved targets, then checkpoints model state using the ready-queue sequence. Backtests use River's `stream.simulate_qa` to apply due labels before the next observation, including time ties.
