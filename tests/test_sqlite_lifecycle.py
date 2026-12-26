@@ -13,7 +13,7 @@ from river import metrics
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from everbench import archive, archive_store, artifacts, event_store, model_store, reporting
+from everbench import archive, archive_store, artifacts, event_store, model_store, reporting, weekly
 from everbench.config import CONFIG
 from everbench.db import make_session_factory
 from everbench.learner import learn_once
@@ -415,6 +415,55 @@ def test_prediction_unavailable_skips_only_one_event(*, sessions: sessionmaker[S
         assert unavailable is not None and unavailable.prediction_status == "skipped"
         assert unavailable.prediction_reason == "prediction-unavailable"
         assert predicted is not None and predicted.prediction_status == "predicted"
+
+
+def test_weekly_rocauc_uses_observation_week_and_survives_model_removal(*, sessions: sessionmaker[Session]) -> None:
+    task = replace(load_task(path="tasks/wiki_liftwing/task.py"), TASK_NAME=f"weekly-rocauc-{uuid4()}")
+    sunday = datetime(2026, 12, 20, 23, 59, tzinfo=UTC)
+    monday = sunday + timedelta(minutes=1)
+    events = {"positive": sunday, "negative": sunday, "unknown": sunday, "new-week": monday}
+    with sessions.begin() as session:
+        payload = artifacts.dumps(model=WorkingModel())
+        artifact = model_store.store_artifact(
+            session=session, payload=payload, signature=artifacts.sign(payload=payload), metadata={}
+        )
+        model_store.register_model(
+            session=session, task_name=task.TASK_NAME, model_id="weekly", owner="test", artifact_id=artifact.artifact_id
+        )
+        event_store.add_events(
+            session=session,
+            task_name=task.TASK_NAME,
+            events=[
+                Observation(event_id=event_id, timestamp=when.timestamp(), payload={})
+                for event_id, when in events.items()
+            ],
+        )
+        for event_id, when in events.items():
+            event = session.get(BenchmarkEvent, (task.TASK_NAME, event_id))
+            assert event is not None
+            event.inserted_at = when
+        learn_once(session=session, task=task)
+
+    with sessions.begin() as session:
+        event_store.add_labels(
+            session=session,
+            task_name=task.TASK_NAME,
+            labels=[
+                event_store.LabelInput(event_id=event_id, y=target, reason="test", available_at=monday)
+                for event_id, target in [("positive", 1), ("negative", 0), ("unknown", None), ("new-week", 1)]
+            ],
+        )
+        learn_once(session=session, task=task)
+        learn_once(session=session, task=task)
+        assert model_store.delete_model(session=session, task_name=task.TASK_NAME, model_id="weekly")
+
+    with sessions() as session:
+        view = weekly.leaderboard(session=session, task_name=task.TASK_NAME, now=monday)
+        assert len(view["rows"]) == 1
+        assert view["rows"][0]["scores"] == {
+            (monday - timedelta(days=7)).date(): {"rocauc": 0.5, "observations": 2},
+            monday.date(): {"rocauc": None, "observations": 1},
+        }
 
 
 def test_learner_does_not_hold_writer_lock_during_prediction(

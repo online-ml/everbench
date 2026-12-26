@@ -8,7 +8,7 @@ import pytest
 from flask.testing import FlaskClient
 from river import metrics
 
-from everbench import api, archive_store, reporting
+from everbench import api, archive_store, reporting, weekly
 from everbench.metrics import MetricTracker, metric_definition
 from everbench.tasks import load_task
 
@@ -30,6 +30,35 @@ def test_dashboard_lists_known_tasks(*, client: FlaskClient) -> None:
 
     assert response.status_code == 200
     assert 'href="/tasks/dummy"' in response.text
+
+
+def test_homepage_renders_weekly_rocauc_by_model(*, client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    prior, current = date(2026, 12, 14), date(2026, 12, 21)
+    monkeypatch.setattr(reporting, "task_names", lambda session: ["wiki-liftwing"])
+    monkeypatch.setattr(
+        weekly,
+        "leaderboard",
+        lambda **kwargs: {
+            "weeks": [current, prior],
+            "ranking_week": prior,
+            "rows": [
+                {
+                    "model_id": "test-editor",
+                    "created_at": datetime(2026, 12, 13, tzinfo=UTC),
+                    "scores": {prior: {"rocauc": 0.8532, "observations": 128}},
+                }
+            ],
+        },
+    )
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert "Live ROCAUC by UTC observation week" in response.text
+    assert '<time datetime="2026-12-21">Dec 21</time>' in response.text
+    assert '<time datetime="2026-12-14">Dec 14</time>' in response.text
+    assert "test-editor" in response.text
+    assert '<td title="128 scored observations">0.853</td>' in response.text
+    assert 'aria-label="Score unavailable"' in response.text
 
 
 def test_task_dashboard_loads_refresh_behavior_and_configured_metrics(*, client: FlaskClient) -> None:
@@ -65,6 +94,12 @@ def test_task_dashboard_identifies_archive_downloads_by_filename(
     assert "week of 2026-08-31 ·" in response.text
     assert ">dummy-2026-08-31-abc123def456.parquet</a> · 42 records · 2 KB" in response.text
     assert path not in response.text
+
+    catalog = client.get("/api/tasks/dummy/archives")
+    assert catalog.status_code == 200
+    assert catalog.json == [
+        {"week_start": "2026-08-31", "content_sha256": "abc123def456789", "row_count": 42, "byte_size": 2048}
+    ]
 
 
 def test_task_panel_is_not_cached(*, client: FlaskClient) -> None:

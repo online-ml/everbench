@@ -31,7 +31,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 from werkzeug.http import dump_options_header
 
-from everbench import archive, archive_store, artifacts, event_store, model_store, reporting
+from everbench import archive, archive_store, artifacts, event_store, model_store, reporting, weekly
 from everbench.config import CONFIG, RuntimeConfig
 from everbench.db import make_session_factory
 from everbench.metrics import metric_definition
@@ -284,7 +284,14 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
 
     @app.get("/")
     def dashboard() -> str:
-        return render_template("tasks.html", tasks=reporting.task_names(session=_session()))
+        session = _session()
+        tasks = reporting.task_names(session=session)
+        scores = (
+            weekly.leaderboard(session=session, task_name="wiki-liftwing", now=datetime.now(UTC))
+            if "wiki-liftwing" in tasks
+            else None
+        )
+        return render_template("tasks.html", tasks=tasks, weekly_scores=scores)
 
     @app.get("/api")
     def api_documentation() -> str:
@@ -320,6 +327,21 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
         if detail is None:
             abort(404)
         return render_template("_model_detail.html", model=detail)
+
+    @app.get("/api/tasks/<task_name>/archives")
+    def list_archives(*, task_name: str) -> Response:
+        task_or_404(task_name=task_name)
+        return jsonify(
+            [
+                {
+                    "week_start": manifest.event_date.isoformat(),
+                    "content_sha256": manifest.content_sha256,
+                    "row_count": manifest.row_count,
+                    "byte_size": manifest.byte_size,
+                }
+                for manifest in archive_store.task_archives(session=_session(), task_name=task_name)
+            ]
+        )
 
     @app.get("/api/tasks/<task_name>/archives/<content_sha256>")
     def download_archive(*, task_name: str, content_sha256: str) -> Response:

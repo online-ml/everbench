@@ -305,7 +305,7 @@ def ready_labels_after_cursor(
     rows = session.execute(
         text(
             """SELECT ready.sequence, ready.event_id, label.y AS target, label.available_at, event.sequence AS event_sequence,
-                      state.prediction, state.prediction_status,
+                      event.inserted_at AS event_available_at, state.prediction, state.prediction_status,
                       state.evaluated_at IS NOT NULL AS evaluated, state.trained_at IS NOT NULL AS trained
                  FROM benchmark_ready_labels AS ready
                  JOIN benchmark_events AS event USING (task_name, event_id)
@@ -318,7 +318,7 @@ def ready_labels_after_cursor(
                   AND event.sequence >= :start_sequence
                 ORDER BY ready.sequence
                 LIMIT :limit"""
-        ).columns(target=JSON_TYPE, prediction=JSON_TYPE, available_at=UTCDateTime()),
+        ).columns(target=JSON_TYPE, prediction=JSON_TYPE, available_at=UTCDateTime(), event_available_at=UTCDateTime()),
         {
             "task_name": task_name,
             "model_id": model_id,

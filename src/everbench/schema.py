@@ -219,6 +219,21 @@ class MetricState(Base):
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=func.now(), onupdate=func.now())
 
 
+class WeeklyModelScore(Base):
+    """Live ROCAUC grouped by observation week and model registration."""
+
+    __tablename__ = "benchmark_weekly_scores"
+
+    task_name: Mapped[str] = mapped_column(String, primary_key=True)
+    week_start: Mapped[date] = mapped_column(Date, primary_key=True)
+    model_id: Mapped[str] = mapped_column(String, primary_key=True)
+    model_created_at: Mapped[datetime] = mapped_column(UTCDateTime(), primary_key=True)
+    state: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    observations: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    positives: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    rocauc: Mapped[float | None]
+
+
 class ModelRegistration(Base):
     """The per-task model identity, ownership, and operational status."""
 

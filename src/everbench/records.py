@@ -48,6 +48,7 @@ class ReadyObservation:
     target: Any
     available_at: datetime
     event_sequence: int
+    event_available_at: datetime
     prediction: Any
     prediction_status: str | None
     evaluated: bool

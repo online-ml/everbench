@@ -7,7 +7,7 @@
   </div>
 
   <section class="api-docs">
-    <p>All requests need <code>X-API-Key</code>. Model uploads also need an HMAC signature in <code>X-Everbench-Artifact-Signature</code>. Ask <a href="mailto:maxhalford25@gmail.com">maxhalford25@gmail.com</a> for both the API key and the signing key.</p>
+    <p>Model changes, backtests, and environment requests need <code>X-API-Key</code>. Model uploads also need an HMAC signature in <code>X-Everbench-Artifact-Signature</code>. Ask <a href="mailto:maxhalford25@gmail.com">maxhalford25@gmail.com</a> for both the API key and the signing key.</p>
   </section>
 
   <section class="api-docs">
@@ -48,6 +48,11 @@ curl -X POST http://127.0.0.1:8000/api/tasks/dummy/models \
   <section class="api-docs">
     <h2>Delete a model</h2>
     <p><code>DELETE /api/tasks/&lt;task&gt;/models/&lt;model&gt;</code> removes a model and its metrics. Uploading afterward creates a fresh registration, with independent metrics.</p>
+  </section>
+
+  <section class="api-docs">
+    <h2>Find weekly archives</h2>
+    <p><code>GET /api/tasks/&lt;task&gt;/archives</code> lists published weeks, newest first. Download an archive at <code>GET /api/tasks/&lt;task&gt;/archives/&lt;content_sha256&gt;</code>. Both routes are public.</p>
   </section>
 
   <section class="api-docs">

@@ -12,7 +12,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
 
-from everbench import artifacts, event_store, model_store
+from everbench import artifacts, event_store, model_store, weekly
 from everbench.config import CONFIG
 from everbench.db import lock_transaction
 from everbench.heartbeat import Heartbeat
@@ -290,6 +290,7 @@ def _process_resolutions(
             prediction=row.prediction,
             inputs_for=partial(metric_inputs_for, task=task),
         )
+    weekly.record_scores(session=session, task=task, registration=registration, observations=evaluable)
     # Unavailable targets settle the prediction without contributing a score.
     event_store.add_metric_updates(
         session=session,
