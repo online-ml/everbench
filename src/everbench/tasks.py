@@ -43,6 +43,7 @@ class TaskDefinition:
     sources: tuple[Source, ...]
     label_policy: LabelPolicy | None = None
     LEADERBOARD_PRIMARY_METRIC: str | None = None
+    weekly_rocauc: bool = False
     metric_inputs_for: Callable[..., tuple[Any, Any]] | None = None
     __file__: str = ""
 
@@ -52,11 +53,11 @@ class TaskDefinition:
         names = [source.name for source in self.sources]
         if len(names) != len(set(names)):
             raise ValueError("source names must be unique within a task")
-        metric_definition(problem_type=self.PROBLEM_TYPE, prototypes=self.METRICS)
-        if self.LEADERBOARD_PRIMARY_METRIC is not None and self.LEADERBOARD_PRIMARY_METRIC not in {
-            type(metric).__name__ for metric in self.METRICS
-        }:
+        metric_names = metric_definition(problem_type=self.PROBLEM_TYPE, prototypes=self.METRICS)["metric_names"]
+        if self.LEADERBOARD_PRIMARY_METRIC is not None and self.LEADERBOARD_PRIMARY_METRIC not in metric_names:
             raise ValueError("LEADERBOARD_PRIMARY_METRIC must name a configured metric")
+        if self.weekly_rocauc and "ROCAUC" not in metric_names:
+            raise ValueError("weekly_rocauc requires a configured ROCAUC metric")
 
 
 def task_paths(*, directory: str | Path) -> list[Path]:

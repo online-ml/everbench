@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pickle
+from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import select
@@ -28,11 +29,9 @@ def record_scores(
     scored_at: datetime,
 ) -> None:
     """Persist scores in the UTC week when the learner evaluates the batch."""
-    if not observations:
+    if not observations or not task.weekly_rocauc:
         return
-    prototype = next((metric for metric in task.METRICS if type(metric).__name__ == "ROCAUC"), None)
-    if prototype is None:
-        return
+    prototype = next(metric for metric in task.METRICS if type(metric).__name__ == "ROCAUC")
     key = {
         "task_name": registration.task_name,
         "week_start": _week_start(timestamp=scored_at),
@@ -96,4 +95,11 @@ def leaderboard(*, session: Session, task_name: str, now: datetime) -> dict:
             }
         )
     rows.sort(key=lambda row: (row["rank"], row["model_id"], row["created_at"]))
-    return {"weeks": weeks, "current_week": current, "ranking_week": ranking_week, "rows": rows}
+    year_spans = list(Counter(week.isocalendar().year for week in weeks).items())
+    return {
+        "weeks": weeks,
+        "year_spans": year_spans,
+        "current_week": current,
+        "ranking_week": ranking_week,
+        "rows": rows,
+    }

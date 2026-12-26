@@ -10,9 +10,18 @@
         <div class="table-scroll">
           <table class="weekly-leaderboard">
             <caption>Live ROCAUC by UTC scoring week. Current week scores are italicized.</caption>
+            <colgroup></colgroup>
+            {% for year, span in weekly_scores.year_spans %}
+              <colgroup span="{{ span }}"></colgroup>
+            {% endfor %}
             <thead>
               <tr>
-                <th scope="col">Model</th>
+                <th scope="col" rowspan="2" class="weekly-model-heading">Model</th>
+                {% for year, span in weekly_scores.year_spans %}
+                  <th scope="colgroup" colspan="{{ span }}">{{ year }}</th>
+                {% endfor %}
+              </tr>
+              <tr>
                 {% for week in weekly_scores.weeks %}
                   <th scope="col"{% if week == weekly_scores.ranking_week %} aria-sort="descending"{% endif %}{% if week == weekly_scores.current_week %} class="week-in-progress"{% endif %}>
                     <time datetime="{{ week.isoformat() }}" title="Week of {{ week.isoformat() }} UTC">W{{ week.isocalendar().week }}</time>

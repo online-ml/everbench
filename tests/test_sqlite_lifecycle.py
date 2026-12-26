@@ -309,6 +309,7 @@ def test_failed_model_does_not_block_healthy_model(
         PROBLEM_TYPE="binary_classification",
         METRICS=(metrics.Accuracy(),),
         metric_inputs_for=None,
+        weekly_rocauc=False,
     )
     with sessions.begin() as session:
         for model_id, model in (("broken", BrokenModel()), ("working", WorkingModel())):
@@ -370,14 +371,10 @@ def test_failed_model_does_not_block_healthy_model(
 
 def test_prediction_unavailable_skips_only_one_event(*, sessions: sessionmaker[Session]) -> None:
     task_name = f"prediction-unavailable-{uuid4()}"
-    task = cast(
-        TaskDefinition,
-        SimpleNamespace(
-            TASK_NAME=task_name,
-            PROBLEM_TYPE="binary_classification",
-            METRICS=(metrics.Accuracy(),),
-            metric_inputs_for=None,
-        ),
+    task = replace(
+        load_task(path="tasks/dummy/task.py"),
+        TASK_NAME=task_name,
+        METRICS=(metrics.Accuracy(), metrics.ROCAUC()),
     )
     with sessions.begin() as session:
         payload = artifacts.dumps(model=SelectiveModel())
@@ -416,6 +413,17 @@ def test_prediction_unavailable_skips_only_one_event(*, sessions: sessionmaker[S
         assert unavailable.prediction_reason == "prediction-unavailable"
         assert predicted is not None and predicted.prediction_status == "predicted"
 
+    with sessions.begin() as session:
+        event_store.add_labels(
+            session=session,
+            task_name=task_name,
+            labels=[event_store.LabelInput(event_id="predicted", y=1, reason="test")],
+        )
+        results = learn_once(session=session, task=task)
+        assert results[0].evaluated == 1
+        view = weekly.leaderboard(session=session, task_name=task_name, now=datetime.now(UTC))
+        assert not view["rows"][0]["scores"]
+
 
 def test_weekly_rocauc_uses_scoring_week_and_survives_model_removal(
     *, sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
@@ -423,7 +431,7 @@ def test_weekly_rocauc_uses_scoring_week_and_survives_model_removal(
     from everbench import learner
 
     task = replace(load_task(path="tasks/wiki_liftwing/task.py"), TASK_NAME=f"weekly-rocauc-{uuid4()}")
-    sunday = datetime(2026, 12, 20, 23, 59, tzinfo=UTC)
+    sunday = datetime(2025, 12, 28, 23, 59, tzinfo=UTC)
     monday = sunday + timedelta(minutes=1)
     clock = SimpleNamespace(now=lambda tz: sunday)
     monkeypatch.setattr(learner, "datetime", clock)
@@ -477,6 +485,7 @@ def test_weekly_rocauc_uses_scoring_week_and_survives_model_removal(
 
     with sessions() as session:
         view = weekly.leaderboard(session=session, task_name=task.TASK_NAME, now=monday)
+        assert view["year_spans"] == [(2026, 1), (2025, 7)]
         assert len(view["rows"]) == 1
         assert view["rows"][0]["scores"] == {
             (monday - timedelta(days=7)).date(): {"rocauc": 0.5, "observations": 2},
@@ -498,6 +507,7 @@ def test_learner_does_not_hold_writer_lock_during_prediction(
             PROBLEM_TYPE="binary_classification",
             METRICS=(metrics.Accuracy(),),
             metric_inputs_for=None,
+            weekly_rocauc=False,
         ),
     )
     with sessions.begin() as session:

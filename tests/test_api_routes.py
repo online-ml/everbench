@@ -40,6 +40,7 @@ def test_homepage_renders_weekly_rocauc_by_model(*, client: FlaskClient, monkeyp
         "leaderboard",
         lambda **kwargs: {
             "weeks": [current, prior, missing],
+            "year_spans": [(2027, 1), (2026, 2)],
             "current_week": current,
             "ranking_week": prior,
             "rows": [
@@ -58,6 +59,8 @@ def test_homepage_renders_weekly_rocauc_by_model(*, client: FlaskClient, monkeyp
 
     assert response.status_code == 200
     assert "Live ROCAUC by UTC scoring week" in response.text
+    assert response.text.count('<th scope="colgroup" colspan="1">2027</th>') == 1
+    assert response.text.count('<th scope="colgroup" colspan="2">2026</th>') == 1
     assert '<time datetime="2027-01-04" title="Week of 2027-01-04 UTC">W1</time>' in response.text
     assert '<time datetime="2026-12-28" title="Week of 2026-12-28 UTC">W53</time>' in response.text
     assert '<td class="week-in-progress" title="48 scored observations">0.812</td>' in response.text

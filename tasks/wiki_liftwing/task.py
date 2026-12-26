@@ -86,6 +86,7 @@ TASK = TaskDefinition(
     PROBLEM_TYPE=PROBLEM_TYPE,
     METRICS=METRICS,
     LEADERBOARD_PRIMARY_METRIC=LEADERBOARD_PRIMARY_METRIC,
+    weekly_rocauc=True,
     DESCRIPTION_HTML=DESCRIPTION_HTML,
     sources=(
         SSESource(name="events", url=EVENT_STREAM_URL, decode=edits),
