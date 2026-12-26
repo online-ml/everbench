@@ -16,7 +16,6 @@ from everbench.db import lock_transaction
 from everbench.records import LabelledExample
 from everbench.schema import (
     JSON_TYPE,
-    AutoExperiment,
     BenchmarkEvent,
     BenchmarkLabel,
     MetricState,
@@ -158,17 +157,11 @@ def _delete_unreferenced_artifacts(*, session: Session, artifact_ids: set[str]) 
         return
     registered_ids = select(ModelRegistration.artifact_id).where(ModelRegistration.artifact_id.is_not(None))
     snapshot_ids = select(ModelSnapshot.artifact_id)
-    experiment_ids = select(AutoExperiment.candidate_artifact_id).where(
-        AutoExperiment.candidate_artifact_id.is_not(None)
-    )
-    champion_ids = select(AutoExperiment.champion_artifact_id)
     session.execute(
         delete(ModelArtifact).where(
             ModelArtifact.artifact_id.in_(artifact_ids),
             ModelArtifact.artifact_id.not_in(registered_ids),
             ModelArtifact.artifact_id.not_in(snapshot_ids),
-            ModelArtifact.artifact_id.not_in(experiment_ids),
-            ModelArtifact.artifact_id.not_in(champion_ids),
         )
     )
 
@@ -183,18 +176,9 @@ def delete_model(*, session: Session, task_name: str, model_id: str) -> bool:
             ModelSnapshot.task_name == task_name, ModelSnapshot.model_id == model_id
         )
     )
-    experiment_artifact_ids = session.execute(
-        select(AutoExperiment.champion_artifact_id, AutoExperiment.candidate_artifact_id).where(
-            AutoExperiment.task_name == task_name,
-            AutoExperiment.model_id == model_id,
-        )
-    ).all()
     for model_table in (MetricState, ModelSnapshot):
         session.execute(delete(model_table).where(model_table.task_name == task_name, model_table.model_id == model_id))
     artifact_ids = {artifact_id for artifact_id in (registration.artifact_id, snapshot_artifact_id) if artifact_id}
-    artifact_ids.update(
-        artifact_id for pair in experiment_artifact_ids for artifact_id in pair if artifact_id is not None
-    )
     session.delete(registration)
     session.flush()
     _delete_unreferenced_artifacts(session=session, artifact_ids=artifact_ids)
@@ -257,38 +241,6 @@ def advance_model_checkpoint(
         )
     else:
         snapshot.checkpoint_ready_sequence = max(snapshot.checkpoint_ready_sequence, ready_sequence)
-
-
-def start_live_generation(*, session: Session, registration: ModelRegistration) -> int:
-    """Admit only observations committed after this generation's boundary.
-
-    The caller holds the registration row lock. Taking the ingestion lock also
-    prevents an in-flight collector from straddling the new event frontier.
-    """
-    event_store.lock_task_ingest(session=session, task_name=registration.task_name)
-    registration.start_sequence = (
-        int(
-            session.scalar(
-                select(func.coalesce(func.max(BenchmarkEvent.sequence), 0)).where(
-                    BenchmarkEvent.task_name == registration.task_name
-                )
-            )
-            or 0
-        )
-        + 1
-    )
-    registration.prediction_cursor_sequence = registration.start_sequence - 1
-    registration.label_cursor_sequence = int(
-        session.scalar(
-            select(func.coalesce(func.max(ReadyLabel.sequence), 0)).where(
-                ReadyLabel.task_name == registration.task_name
-            )
-        )
-        or 0
-    )
-    registration.failure_count = 0
-    registration.disabled_until = None
-    return registration.label_cursor_sequence
 
 
 def record_disabled_work(
@@ -461,10 +413,7 @@ def save_pickle_snapshot(
             ModelSnapshot.task_name == task_name, ModelSnapshot.model_id == model_id
         )
     )
-    # A checkpoint may be byte-identical to the registered champion (notably
-    # immediately after an auto bootstrap). Keep the champion's descriptive
-    # metadata in that case; the snapshot role is already represented by the
-    # model_snapshots row.
+    # A checkpoint may reuse the registered artifact. Preserve its display metadata.
     artifact_record = store_artifact(
         session=session, payload=payload, signature=artifacts.sign(payload=payload), metadata={}
     )

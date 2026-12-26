@@ -8,9 +8,9 @@ uv sync --locked
 uv run everbench migrate
 ```
 
-Set `DATABASE_URL` in `.env` to a SQLite file path. The file is ignored by Git. Production uses one Railway service with a persistent volume mounted at `/data`; the web server, task worker, and weekly researcher share that file. Set `DATABASE_URL=sqlite:////data/everbench.db` and `EVERBENCH_ARCHIVE_ROOT=/data/archives` there.
+Set `DATABASE_URL` in `.env` to a SQLite file path. The file is ignored by Git. Production uses one Railway service with a persistent volume mounted at `/data`; the web server and task worker share that file. Set `DATABASE_URL=sqlite:////data/everbench.db` and `EVERBENCH_ARCHIVE_ROOT=/data/archives` there.
 
-When upgrading an existing installation, stop workers before running `everbench migrate`, then restart them with the new code. Keep the SQLite database on persistent storage and take a consistent backup before changing the schema.
+When upgrading an existing installation, stop workers before running `everbench migrate`, then restart them with the new code. Keep the SQLite database on persistent storage and take a consistent backup before changing the schema. Revision 0023 removes the experiment ledger and retires models produced by the former research worker. Restore the backup to recover the ledger or roll back that revision.
 
 Run the benchmark worker in one terminal:
 
@@ -48,4 +48,4 @@ Use keyword-only parameters for application functions and constructors: `def col
 
 A task exports one `TASK = TaskDefinition(...)`. Its sources yield `Observation` and `LabelInput` records; the collector handles persistence. `LabelPolicy` defines a target horizon, matching tolerance and deadline default. A known target of zero is distinct from an unavailable target (`None`); absence of a resolution means the target is still pending. Task modules contain feed parsing and target rules, while shared modules handle database state, learning and archive replay.
 
-The learner predicts pending observations, processes resolved targets, then checkpoints model state using the ready-queue sequence. Backtesting and autonomous research share River's `stream.simulate_qa` for delayed replay; due labels are applied before the next observation, including time ties. On promotion, the archive-trained candidate starts a fresh live generation with reset metrics and only sees observations arriving after the promotion boundary. This keeps restart recovery and live evaluation independent of the candidate's historical training window.
+The learner predicts pending observations, processes resolved targets, then checkpoints model state using the ready-queue sequence. Backtests use River's `stream.simulate_qa` to apply due labels before the next observation, including time ties.

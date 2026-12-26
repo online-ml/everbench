@@ -83,7 +83,4 @@ Useful checks:
 docker compose --env-file .env.production ps
 docker compose --env-file .env.production logs --tail 200 everbench
 curl --fail http://127.0.0.1:8000/api/health
-docker compose --env-file .env.production exec everbench everbench auto status tasks/wiki_liftwing/task.py
 ```
-
-The dashboard can run without autonomous research. To enable the weekly research job, add `EVERBENCH_SCHEDULE_RESEARCH=1` and `OPENAI_API_KEY` to `.env.production`, then recreate the container.

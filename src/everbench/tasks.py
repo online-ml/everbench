@@ -8,10 +8,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from everbench.auto.config import AutoResearchConfig
+from typing import Any
 
 from everbench.metrics import metric_definition
 from everbench.sources import Source
@@ -47,7 +44,6 @@ class TaskDefinition:
     label_policy: LabelPolicy | None = None
     LEADERBOARD_PRIMARY_METRIC: str | None = None
     metric_inputs_for: Callable[..., tuple[Any, Any]] | None = None
-    AUTO_RESEARCH: AutoResearchConfig | None = None
     __file__: str = ""
 
     def __post_init__(self) -> None:
