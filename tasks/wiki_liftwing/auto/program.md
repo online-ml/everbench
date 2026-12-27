@@ -4,7 +4,7 @@ Improve the online model that predicts whether an English Wikipedia article edit
 
 ## Workspace
 
-Use a dedicated Beelink worktree on `autoresearch/wiki-liftwing` for every run. Fetch and fast-forward from the remote branch. Start from a clean checkout. Resume any pending release before starting new experiments.
+Use a dedicated Beelink worktree on `autoresearch/wiki-liftwing`. Check the branch and read the saved run state first. Resume a pending release before pulling or starting new experiments. For a new run, fetch and fast-forward from the remote branch and require a clean checkout. Report unexpected local changes or commits before proceeding.
 
 Edit only `tasks/wiki_liftwing/auto/model.py`. Use `prepare.py` and the task definition as fixed inputs. Use packages from the production environment. Store data, logs, receipts, and pickles outside the worktree.
 
@@ -26,14 +26,15 @@ Favor feature hypotheses before tuning the classifier. Try edit magnitude relati
 
    The first result is the comparison week. The second is the exploration week. Wait for the next run if fewer than two weeks are published or the comparison archive ID already has a completed run. The latest published week can lag the calendar week because Everbench waits for targets to mature and archive creation to finish.
 
-2. Run the deployed model's source from its recorded commit on the exploration week. Export that commit's `model.py` outside the worktree and pass it with `--model`. Every replay starts from a fresh instance, predicts at event availability, and learns when labels resolve.
+2. Set `INCUMBENT_COMMIT` to the recorded full commit and `INCUMBENT_SOURCE` to a path outside the worktree. Replay that source on the exploration week. Every replay starts from a fresh instance, predicts at event availability, and learns when labels resolve.
 
    ```bash
+   git show "$INCUMBENT_COMMIT:tasks/wiki_liftwing/auto/model.py" > "$INCUMBENT_SOURCE"
    uv run --locked python tasks/wiki_liftwing/auto/prepare.py evaluate \
      --archive "$EXPLORATION_ARCHIVE" --model "$INCUMBENT_SOURCE"
    ```
 
-3. Run up to eight trials within one hour. Limit each replay to ten minutes. Change one feature hypothesis at a time where practical. Run the same command with the working copy of `model.py` and save each result. Discard failed or weaker edits. Track the best exploration result outside the worktree. Keep trials out of Git history.
+3. Run up to eight trials within one hour. Limit each replay to ten minutes. Change one feature hypothesis at a time where practical. Run the same command with the working copy of `model.py` and save each result. Discard failed or weaker edits. Save the best exploration source and result outside the worktree. Keep trials out of Git history.
 4. Freeze at most one finalist before opening the comparison week. Replay the deployed source and the finalist on that week, each from a fresh model. If there is no finalist, record the incumbent's metrics alone. For the finalist, pass `--artifact "$WINNER_PICKLE"` to save the model state at the end of replay.
 5. Promote only if the finalist meets every condition on the comparison week:
 
@@ -47,19 +48,21 @@ Favor feature hypotheses before tuning the classifier. Try edit magnitude relati
 ## Release a winner
 
 1. Check that the only worktree change is `model.py`. Commit it with the feature hypothesis and the comparison week, both ROCAUC and LogLoss scores, and the archive ID.
-2. Record the pending release outside the worktree before uploading. Include the commit, archive ID, pickle path, and the previously deployed model ID. Use the same pickle when retrying a release.
+2. Before uploading, record the pending release outside the worktree. Include the full winner commit, the full previous commit, the comparison archive ID, the pickle path, and the previously deployed model ID. On retry, use the same winner commit and pickle.
 3. Upload the saved model to the local Everbench API. Use the deployment credentials supplied by the Beelink runner. The publisher uses the commit to identify the model and send its source.
 
    ```bash
    uv run --locked python tasks/wiki_liftwing/auto/prepare.py publish \
-     --commit "$(git rev-parse HEAD)" --artifact "$WINNER_PICKLE"
+     --commit "$WINNER_COMMIT" --artifact "$WINNER_PICKLE"
    ```
 
-4. Verify that Everbench returns the expected model ID and `active: true`. Save the receipt. Push the commit to `origin autoresearch/wiki-liftwing` with a normal fast-forward push.
-5. After upload and push succeed, retire only the previous model ID recorded for this autoresearch job with `prepare.py retire --commit "$PREVIOUS_COMMIT"`. Retain the comparison metrics in the run log. The homepage retains weekly live scores for retired models. Save the new deployed commit, model ID, and completed archive ID. If a release step fails, stop and resume the pending release on the next invocation.
+4. Verify that Everbench returns the expected model ID and `active: true`. Save the receipt. Push the recorded winner commit to `origin autoresearch/wiki-liftwing` with a normal fast-forward push. If the branch diverges, report the conflict and keep the release pending.
+5. After upload and push succeed, retire the previous model recorded for this job with `uv run --locked python tasks/wiki_liftwing/auto/prepare.py retire --commit "$PREVIOUS_COMMIT"`. Retain the comparison metrics in the run log. The homepage retains weekly live scores for retired models. Save the new deployed commit and model ID, mark the archive complete, and clear the pending release. If a step fails, leave the pending record and resume from the first incomplete step on the next invocation.
 
 ## Beelink setup
 
-Deploy the version that exposes the archive catalog before enabling the job. Use a separate worktree from the Compose checkout. Bootstrap the starter once by replaying the latest published week and uploading the resulting pickle with the release steps. Record the starter commit and model ID as the first incumbent.
+Deploy the version that exposes the archive catalog. Use a separate worktree from the Compose checkout. Bootstrap the starter once by replaying the latest published week with `evaluate --artifact` and publishing the pickle from the existing starter commit. Save that commit and its model ID as the first incumbent.
 
-Configure one weekly invocation of the agent with this file as its instructions. Start on Tuesday at 02:00 UTC to allow time for the hourly archiver. Prevent overlapping runs and keep the latest run log and release receipts in a persistent directory. Supply the API and signing keys through the Beelink runner environment.
+Configure a Beelink timer to launch one agent session on Tuesday at 02:00 UTC with this file as its instructions. Run from the research worktree. Prevent overlapping sessions and keep the run state and release receipts in a persistent directory. Supply `EVERBENCH_API_KEY`, `EVERBENCH_MODEL_SIGNING_KEY`, and Git push access through the runner. Set `EVERBENCH_URL` if the API uses a different address from `http://127.0.0.1:8000`.
+
+The timer and launcher run on the host. See [readme.md](readme.md) for the workflow overview.
