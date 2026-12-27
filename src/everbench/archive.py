@@ -114,15 +114,6 @@ def archive_size(*, location: str) -> int:
     return Path(location).stat().st_size
 
 
-def delete_archive(*, location: str) -> None:
-    """Delete a superseded archive object after its manifest has been replaced."""
-    if remote := _s3_location(location=location):
-        bucket, key = remote
-        _s3_client().delete_object(Bucket=bucket, Key=key)
-        return
-    Path(location).unlink(missing_ok=True)
-
-
 def replay_archive(*, task: TaskDefinition, uploaded_model: Any, path: Path | bytes) -> dict[str, Any]:
     """Backtest an uploaded model against an archive.
 
