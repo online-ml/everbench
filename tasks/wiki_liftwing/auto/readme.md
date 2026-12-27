@@ -18,6 +18,8 @@ uv run --locked python tasks/wiki_liftwing/auto/prepare.py evaluate --archive "$
 
 ## Weekly run
 
-A Beelink timer launches one agent session on Tuesday at 02:00 UTC in a dedicated `autoresearch/wiki-liftwing` worktree. The agent evaluates the baseline and as many candidates as fit in one hour. All replays use the same latest published week and apply labels as they become available. Candidate sources and results stay outside the worktree.
+A Beelink timer launches one agent session on Wednesday at 02:00 UTC in a dedicated `autoresearch/wiki-liftwing` worktree. The agent evaluates the baseline and as many candidates as fit in one hour. All replays use the same latest published week and apply labels as they become available. Candidate sources and results stay outside the worktree.
 
-The published week can lag behind the calendar week. Deploy the archive API and configure the timer and launcher on the Beelink before enabling the job. See [Beelink deployment](../../../docs/deploy-beelink.md).
+An archive week covers edits received Monday through Sunday UTC. Everbench waits for their labels before publishing. The seven-day retention in the deployment example means Wednesday typically uses the week before last.
+
+Deploy the archive API and configure the timer and launcher on the Beelink before enabling the job. See [Beelink deployment](../../../docs/deploy-beelink.md).

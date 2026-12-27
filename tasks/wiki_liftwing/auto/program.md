@@ -20,7 +20,9 @@ Favor feature hypotheses before tuning the classifier. Try edit magnitude relati
 
 Use one hour of wall-clock time for the whole run. Run any number of experiments within that hour. Leave time to save the results and restore the starting source.
 
-1. Download the latest published week. Save its archive ID and set `ARCHIVE_PATH` to the returned Parquet path. Use that same archive for the whole run. Published archives can lag behind the calendar week while labels mature.
+An archive week covers edits received from Monday 00:00 UTC until the next Monday 00:00 UTC. Labels stay with their edits even if they arrive in a later week. Everbench publishes the archive after labels resolve and the retention period passes.
+
+1. Download the latest published week. Save its start date and archive ID and set `ARCHIVE_PATH` to the returned Parquet path. Use that same archive for every replay.
 
    ```bash
    uv run --locked python tasks/wiki_liftwing/auto/prepare.py download
@@ -32,8 +34,9 @@ Use one hour of wall-clock time for the whole run. Run any number of experiments
    uv run --locked python tasks/wiki_liftwing/auto/prepare.py evaluate --archive "$ARCHIVE_PATH"
    ```
 
-3. Save each completed candidate's source, feature hypothesis, and results. Compare ROCAUC, LogLoss, prediction and label counts, and timings against the baseline. Stop any unfinished replay by the deadline, report the completed results, and restore the starting source. Keep all trial changes out of Git history.
+3. Try one feature hypothesis per trial when practical. Compare ROCAUC first, then use LogLoss, timings, and simplicity to choose between close results. Use the best saved candidate as the starting point for related trials.
+4. Save the source and record each trial in `results.tsv` outside the worktree. Record the hypothesis, outcome, scores, counts, and timings. If a trial fails, save the error and move on. Before the deadline, stop any unfinished replay, report the completed results, and restore the starting source. Keep trial changes out of Git history.
 
 ## Beelink setup
 
-Deploy the version that exposes the archive catalog. Configure a Beelink timer to launch one agent session on Tuesday at 02:00 UTC with this file as its instructions. Run from the research worktree, prevent overlapping sessions, and enforce the one-hour limit. Set `EVERBENCH_URL` if the API uses a different address from `http://127.0.0.1:8000`. See [readme.md](readme.md) for the workflow overview.
+Deploy the version that exposes the archive catalog. Configure a Beelink timer to launch one agent session on Wednesday at 02:00 UTC with this file as its instructions. Run from the research worktree, prevent overlapping sessions, and enforce the one-hour limit. Set `EVERBENCH_URL` if the API uses a different address from `http://127.0.0.1:8000`. See [readme.md](readme.md) for the workflow overview.
