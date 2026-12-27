@@ -30,9 +30,9 @@ def record_scores(
     scored_at: datetime,
 ) -> None:
     """Persist scores in the UTC week when the learner evaluates the batch."""
-    if not observations or (prototype := task.weekly_metric) is None:
+    if not observations:
         return
-    metric_name = type(prototype).__name__
+    metric_name = task.WEEKLY_LEADERBOARD_METRIC
     key = {
         "task_name": registration.task_name,
         "metric_name": metric_name,
@@ -44,7 +44,7 @@ def record_scores(
     if score is None:
         score = WeeklyModelScore(**key, observations=0)
         session.add(score)
-        metric, positives = prototype.clone(), 0
+        metric, positives = task.weekly_metric.clone(), 0
     else:
         metric, positives = pickle.loads(score.state)
     for observation in observations:
@@ -64,9 +64,7 @@ def record_scores(
 def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dict:
     """Read eight weeks of scores without scanning events, labels, or artifacts."""
     metric = task.weekly_metric
-    if metric is None:
-        raise ValueError(f"{task.TASK_NAME} does not configure a weekly leaderboard metric")
-    metric_name = type(metric).__name__
+    metric_name = task.WEEKLY_LEADERBOARD_METRIC
     current = _week_start(timestamp=now)
     weeks = [current - timedelta(weeks=offset) for offset in range(8)]
     models = {

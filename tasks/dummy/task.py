@@ -43,6 +43,7 @@ TASK = TaskDefinition(
     TASK_NAME=TASK_NAME,
     PROBLEM_TYPE=PROBLEM_TYPE,
     METRICS=METRICS,
+    WEEKLY_LEADERBOARD_METRIC="Accuracy",
     DESCRIPTION_HTML=DESCRIPTION_HTML,
     sources=(PollingSource(name="synthetic", interval_seconds=0.5, poll=poll),),
     label_policy=LabelPolicy(delay_seconds=3),

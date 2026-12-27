@@ -17,7 +17,7 @@ from everbench.tasks import TaskDefinition
 def decode(*, event): return ()
 TASK = TaskDefinition(
     TASK_NAME="{name}", PROBLEM_TYPE="binary_classification",
-    METRICS=(metrics.ROCAUC(),), DESCRIPTION_HTML="test",
+    METRICS=(metrics.ROCAUC(),), WEEKLY_LEADERBOARD_METRIC="ROCAUC", DESCRIPTION_HTML="test",
     sources=(SSESource(name="events", url="https://example.test/events", decode=decode),),
 )
 """
@@ -63,6 +63,19 @@ def test_rejects_unknown_selected_tasks(*, tmp_path: Path) -> None:
 
     with pytest.raises(LookupError, match="missing"):
         discover_tasks(directory=tmp_path, task_names=["missing"])
+
+
+@pytest.mark.parametrize(
+    ("setting", "error"),
+    [("", TypeError), ('WEEKLY_LEADERBOARD_METRIC="LogLoss", ', ValueError)],
+)
+def test_requires_a_configured_weekly_metric(*, tmp_path: Path, setting: str, error: type[Exception]) -> None:
+    path = tmp_path / "task.py"
+    source = TASK.format(name="test").replace('WEEKLY_LEADERBOARD_METRIC="ROCAUC", ', setting)
+    path.write_text(source)
+
+    with pytest.raises(error, match="WEEKLY_LEADERBOARD_METRIC"):
+        load_task(path=path)
 
 
 def test_wiki_task_accepts_a_live_reverted_tag_event() -> None:

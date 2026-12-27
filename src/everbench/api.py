@@ -291,7 +291,7 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
         boards = {
             task.TASK_NAME: weekly.leaderboard(session=session, task=task, now=now)
             for task in definitions
-            if task.TASK_NAME in tasks and task.WEEKLY_LEADERBOARD_METRIC is not None
+            if task.TASK_NAME in tasks
         }
         remaining = [task_name for task_name in tasks if task_name not in boards]
         return render_template("tasks.html", tasks=remaining, weekly_boards=boards)

@@ -26,11 +26,13 @@ def client(*, monkeypatch: pytest.MonkeyPatch) -> Iterator[FlaskClient]:
         yield test_client
 
 
-def test_dashboard_lists_known_tasks(*, client: FlaskClient) -> None:
+def test_dashboard_lists_known_tasks(*, client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(weekly, "leaderboard", lambda **kwargs: {"rows": [], "metric_name": "Accuracy"})
     response = client.get("/")
 
     assert response.status_code == 200
     assert 'href="/tasks/dummy"' in response.text
+    assert "No weekly Accuracy scores yet." in response.text
 
 
 @pytest.mark.parametrize(

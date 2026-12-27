@@ -305,13 +305,7 @@ def test_failed_model_does_not_block_healthy_model(
         replace(CONFIG, model_checkpoint_seconds=0.000001, model_retry_initial_seconds=3_600),
     )
     task_name = f"model-test-{uuid4()}"
-    task = SimpleNamespace(
-        TASK_NAME=task_name,
-        PROBLEM_TYPE="binary_classification",
-        METRICS=(metrics.Accuracy(),),
-        metric_inputs_for=None,
-        weekly_metric=None,
-    )
+    task = replace(load_task(path="tasks/dummy/task.py"), TASK_NAME=task_name, METRICS=(metrics.Accuracy(),))
     with sessions.begin() as session:
         for model_id, model in (("broken", BrokenModel()), ("working", WorkingModel())):
             payload = artifacts.dumps(model=model)
@@ -328,7 +322,7 @@ def test_failed_model_does_not_block_healthy_model(
         )
 
     with sessions.begin() as session:
-        learn_once(session=session, task=cast(TaskDefinition, task))
+        learn_once(session=session, task=task)
 
     with sessions() as session:
         broken = session.get(ModelRegistration, {"task_name": task_name, "model_id": "broken"})
@@ -356,7 +350,7 @@ def test_failed_model_does_not_block_healthy_model(
             labels=[event_store.LabelInput(event_id="event", y=1, reason="test")],
             policy=None,
         )
-        learn_once(session=session, task=cast(TaskDefinition, task))
+        learn_once(session=session, task=task)
 
     with sessions() as session:
         leaderboard = {row["model_id"]: row for row in reporting.task_leaderboard(session=session, task_name=task_name)}
@@ -422,7 +416,9 @@ def test_prediction_unavailable_skips_only_one_event(*, sessions: sessionmaker[S
         )
         results = learn_once(session=session, task=task)
         assert results[0].evaluated == 1
-        assert session.scalar(select(WeeklyModelScore).where(WeeklyModelScore.task_name == task_name)) is None
+        score = session.scalar(select(WeeklyModelScore).where(WeeklyModelScore.task_name == task_name))
+        assert score is not None
+        assert (score.metric_name, score.observations, score.value) == ("Accuracy", 1, 1.0)
 
 
 def test_weekly_rocauc_uses_scoring_week_and_survives_model_removal(
@@ -544,16 +540,7 @@ def test_learner_does_not_hold_writer_lock_during_prediction(
 
     task_name = f"prediction-lock-{uuid4()}"
     concurrent_task_name = f"concurrent-write-{uuid4()}"
-    task = cast(
-        TaskDefinition,
-        SimpleNamespace(
-            TASK_NAME=task_name,
-            PROBLEM_TYPE="binary_classification",
-            METRICS=(metrics.Accuracy(),),
-            metric_inputs_for=None,
-            weekly_metric=None,
-        ),
-    )
+    task = replace(load_task(path="tasks/dummy/task.py"), TASK_NAME=task_name, METRICS=(metrics.Accuracy(),))
     with sessions.begin() as session:
         payload = artifacts.dumps(model=WorkingModel())
         artifact = model_store.store_artifact(

@@ -39,11 +39,11 @@ class TaskDefinition:
     TASK_NAME: str
     PROBLEM_TYPE: str
     METRICS: tuple[Any, ...]
+    WEEKLY_LEADERBOARD_METRIC: str
     DESCRIPTION_HTML: str
     sources: tuple[Source, ...]
     label_policy: LabelPolicy | None = None
     LEADERBOARD_PRIMARY_METRIC: str | None = None
-    WEEKLY_LEADERBOARD_METRIC: str | None = None
     metric_inputs_for: Callable[..., tuple[Any, Any]] | None = None
     __file__: str = ""
 
@@ -56,14 +56,12 @@ class TaskDefinition:
         metric_names = metric_definition(problem_type=self.PROBLEM_TYPE, prototypes=self.METRICS)["metric_names"]
         if self.LEADERBOARD_PRIMARY_METRIC is not None and self.LEADERBOARD_PRIMARY_METRIC not in metric_names:
             raise ValueError("LEADERBOARD_PRIMARY_METRIC must name a configured metric")
-        if self.WEEKLY_LEADERBOARD_METRIC is not None and self.WEEKLY_LEADERBOARD_METRIC not in metric_names:
+        if self.WEEKLY_LEADERBOARD_METRIC not in metric_names:
             raise ValueError("WEEKLY_LEADERBOARD_METRIC must name a configured metric")
 
     @property
-    def weekly_metric(self) -> Any | None:
-        return next(
-            (metric for metric in self.METRICS if type(metric).__name__ == self.WEEKLY_LEADERBOARD_METRIC), None
-        )
+    def weekly_metric(self) -> Any:
+        return next(metric for metric in self.METRICS if type(metric).__name__ == self.WEEKLY_LEADERBOARD_METRIC)
 
 
 def task_paths(*, directory: str | Path) -> list[Path]:
