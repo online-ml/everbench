@@ -6,7 +6,7 @@ import json
 import os
 import sys
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache, wraps
 from hmac import compare_digest
 from importlib.metadata import distributions
@@ -56,8 +56,15 @@ def format_time_since(value: datetime) -> str:  # noqa: PLR0917 -- external posi
     return f"{format_duration((datetime.now(UTC) - value).total_seconds())} ago"
 
 
+def iso_week_name(*, week: date, include_year: bool = True) -> str:
+    iso = week.isocalendar()
+    label = f"W{iso.week:02d}"
+    return f"{iso.year}-{label}" if include_year else label
+
+
 def archive_download_name(*, task_name: str, manifest: Any) -> str:
-    return f"{task_name}-{manifest.event_date.isoformat()}-{manifest.content_sha256[:12]}.parquet"
+    week = iso_week_name(week=manifest.event_date)
+    return f"{task_name}-{week}-{manifest.content_sha256[:12]}.parquet"
 
 
 @lru_cache
@@ -195,7 +202,7 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
     app.add_template_filter(format_file_size, "file_size")
     app.add_template_filter(format_time_since, "time_since")
     app.add_template_filter(format_time_until, "time_until")
-    app.add_template_global(archive_download_name)
+    app.add_template_global(iso_week_name)
 
     @app.url_value_preprocessor
     def resolve_task_alias(_endpoint: str | None, values: dict[str, Any] | None) -> None:  # noqa: PLR0917 -- Flask callback
