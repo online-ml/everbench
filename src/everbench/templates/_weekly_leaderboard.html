@@ -32,7 +32,6 @@
                 {% else %}
                   {{ model.model_id }}
                 {% endif %}
-                {% if model.recorded %}<small class="recorded-score">Recorded API predictions</small>{% endif %}
               </th>
               {% for week in weekly_scores.weeks %}
                 {% set score = model.scores.get(week) %}

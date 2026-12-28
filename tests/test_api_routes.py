@@ -100,7 +100,7 @@ def test_task_page_renders_configured_weekly_metric(
     assert '<td class="week-in-progress" title="48 scored observations">0.812</td>' in response.text
     assert f'data-model-dialog-url="/tasks/{task_name}/models/test-editor/detail"' in response.text
     assert 'data-model-dialog-heading="api-reference"' in response.text
-    assert "Recorded API predictions" in response.text
+    assert "Recorded API predictions" not in response.text
     assert "120 of 128 labeled edits scored" in response.text
     assert "93.8% coverage" in response.text
     assert '<td title="128 scored observations">0.853</td>' in response.text
