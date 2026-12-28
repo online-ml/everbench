@@ -212,7 +212,11 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
 
     @app.get("/api")
     def api_documentation() -> str:
-        return render_template("api.html")
+        return render_template(
+            "api.html",
+            backtest_rows=runtime_config.max_backtest_rows,
+            backtest_bytes=runtime_config.max_backtest_bytes,
+        )
 
     @app.get("/tasks/<task_name>")
     def task_dashboard(*, task_name: str) -> str:

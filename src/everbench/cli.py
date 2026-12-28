@@ -68,14 +68,33 @@ def archive_once_command(*, task_file: str) -> None:
     click.echo(archive_once(sessions=make_session_factory(), task=load_task(path=task_file)))
 
 
+@main.command("purge-archive-once")
+@click.argument("task_file", type=click.Path(exists=True, dir_okay=False, path_type=str))
+def purge_archive_once_command(*, task_file: str) -> None:
+    """Purge one archived cohort that is past SQLite retention."""
+    from everbench.archive import purge_expired_archive
+
+    click.echo(
+        purge_expired_archive(sessions=make_session_factory(), task=load_task(path=task_file), now=datetime.now(UTC))
+    )
+
+
 @main.command("score-week-once")
 @click.argument("task_file", type=click.Path(exists=True, dir_okay=False, path_type=str))
-def score_week_once_command(*, task_file: str) -> None:
-    """Finalize one model's weekly score from the submitted artifact and two archives."""
+@click.option("--retry", type=(click.DateTime(formats=["%Y-%m-%d"]), str), metavar="WEEK MODEL_ID")
+def score_week_once_command(*, task_file: str, retry: tuple[datetime, str] | None) -> None:
+    """Finalize one weekly score or retry a failed run for one model and week."""
     from everbench.weekly_replay import score_next_week
 
     click.echo(
-        int(score_next_week(sessions=make_session_factory(), task=load_task(path=task_file), now=datetime.now(UTC)))
+        int(
+            score_next_week(
+                sessions=make_session_factory(),
+                task=load_task(path=task_file),
+                now=datetime.now(UTC),
+                retry=(retry[0].date(), retry[1]) if retry else None,
+            )
+        )
     )
 
 

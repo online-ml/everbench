@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from everbench.model_store import weekly_registrations
 from everbench.records import utc_week_start
-from everbench.schema import BenchmarkEvent, LabelSchedule, WeeklyModelScore
+from everbench.schema import ArchiveManifest, BenchmarkEvent, LabelSchedule, WeeklyModelScore
 from everbench.tasks import TaskDefinition
 
 
@@ -26,6 +26,28 @@ class _ModelRow(TypedDict):
     active: bool
     recorded: bool
     scores: dict[date, _ScoreCell]
+    missing: dict[date, str]
+
+
+def _waiting_status(
+    *, week: date, archive_formats: dict[date, int], pending: set[date], registered: datetime, recorded: bool
+) -> str:
+    if registered >= datetime.combine(week + timedelta(weeks=1), time.min, tzinfo=UTC):
+        return "Model registered after this week"
+    if week in pending:
+        return "Labels pending"
+    version = archive_formats.get(week)
+    if version is None:
+        return "Awaiting archive"
+    if version < 2:
+        return "Legacy archive"
+    if not recorded:
+        previous = archive_formats.get(week - timedelta(weeks=1))
+        if previous is None:
+            return "Awaiting warm-up archive"
+        if previous < 2:
+            return "Legacy warm-up archive"
+    return "Awaiting scoring"
 
 
 def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dict:
@@ -52,8 +74,22 @@ def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dic
         )
         if week is not None
     )
+    archive_formats = {
+        week: version
+        for week, version in session.execute(
+            select(ArchiveManifest.event_date, ArchiveManifest.format_version).where(
+                ArchiveManifest.task_name == task.TASK_NAME,
+                ArchiveManifest.event_date.between(weeks[-1] - timedelta(weeks=1), current),
+            )
+        ).tuples()
+    }
     models: dict[tuple[str, datetime], _ModelRow] = {
-        (registration.model_id, registration.created_at): {"active": True, "recorded": not replayable, "scores": {}}
+        (registration.model_id, registration.created_at): {
+            "active": True,
+            "recorded": not replayable,
+            "scores": {},
+            "missing": {},
+        }
         for registration, replayable in weekly_registrations(session=session, task_name=task.TASK_NAME)
     }
     for score in session.scalars(
@@ -64,12 +100,18 @@ def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dic
     ):
         recorded = score.warmup_sha256 is None
         model = models.setdefault(
-            (score.model_id, score.model_created_at), {"active": False, "recorded": recorded, "scores": {}}
+            (score.model_id, score.model_created_at),
+            {"active": False, "recorded": recorded, "scores": {}, "missing": {}},
         )
         complete = score.scored == score.targets
         valid = score.error is None and score.scored > 0 and (recorded or complete)
+        value = score.metrics.get(metric_name) if valid else None
+        if score.error is not None:
+            model["missing"][score.week_start] = "Scoring failed"
+        elif value is None:
+            model["missing"][score.week_start] = "Metric unavailable" if score.scored else "No scored edits"
         model["scores"][score.week_start] = {
-            "value": score.metrics.get(metric_name) if valid else None,
+            "value": value,
             "observations": score.scored,
             "targets": score.targets,
             "complete": complete,
@@ -90,6 +132,15 @@ def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dic
     direction = -1 if metric.bigger_is_better else 1
     rows = []
     for (model_id, created_at), model in models.items():
+        for week in weeks:
+            if week not in model["scores"]:
+                model["missing"][week] = _waiting_status(
+                    week=week,
+                    archive_formats=archive_formats,
+                    pending=pending_weeks,
+                    registered=created_at,
+                    recorded=model["recorded"],
+                )
         ranking_cell = model["scores"].get(ranking_week)
         ranking_score = ranking_cell["value"] if ranking_cell and ranking_cell["complete"] else None
         rows.append(

@@ -1,0 +1,31 @@
+{
+  "model_id": "parent-context-tree-blend-v1",
+  "source_sha256": "01ce3806cf40126e1145e8d651adeca254c214d71e0afacfc89fb71b7c7d11ba",
+  "training": {
+    "week_start": "2026-11-23",
+    "label_cutoff": "2026-11-30T00:00:00+00:00",
+    "archive_sha256": "314e15401a28c953854171779ea03e9522fce4a2af2de48af68e517c28f87c4f",
+    "parquet_sha256": "8ebac89680227507b43567269860bdc0a8293cc374db7123d5bcb759ee0fac3a",
+    "archive_rows": 1030592,
+    "training_rows": 790449,
+    "positive_labels": 33216
+  },
+  "evaluation": {
+    "archives": {
+      "2026-11-30": "a11d6a7261338f102631afbb390747ca7c3a60ce7ca05e8c177ff71b44bcc3a5",
+      "2026-12-07": "3c343baa52477d76c99e56cb875a99e791c3b6d4978a414c96f616e261efc17b",
+      "2026-12-14": "b529df4eaef6fb00452541a06fbef6a879de4c77ce93c3b001c33d6618e551ae"
+    },
+    "december_7_exact_roc_auc": 0.9190024919560336,
+    "december_14_exact_roc_auc": 0.902185776408714,
+    "december_14_live_tail_rows": 10,
+    "label_availability": "Legacy timestamps",
+    "matched_lift_wing_comparison": {
+      "source_start": "2026-12-21",
+      "source_end_exclusive": "2026-12-26",
+      "matched_edits": 478662,
+      "model_exact_roc_auc": 0.8495690604980743,
+      "lift_wing_exact_roc_auc": 0.8324669816165833
+    }
+  }
+}

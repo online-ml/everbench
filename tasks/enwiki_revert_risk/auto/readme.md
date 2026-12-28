@@ -29,3 +29,7 @@ uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare
 ```
 
 Use `--model PATH` to evaluate a saved candidate. Each replay starts from a fresh model and prints scores, coverage, timings, and archive IDs. Reuse the same dataset file for every candidate. You can close the tunnel after the download.
+
+Use this local command for full weeks. The synchronous HTTP backtest endpoint has combined size and row limits for small archives. The production worker uses the same replay engine when it publishes weekly scores.
+
+The [parent-context-tree-blend-v1 release](releases/parent-context-tree-blend-v1/) contains the deployed model source, its dataset IDs, and the recipe for its historical trees.

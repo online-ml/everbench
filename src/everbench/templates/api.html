@@ -58,6 +58,7 @@ curl -X POST http://127.0.0.1:8000/api/tasks/dummy/models \
   <section class="api-docs">
     <h2>Backtest a model</h2>
     <p><code>POST /api/tasks/&lt;task&gt;/backtest</code> accepts a signed <code>model</code> pickle and <code>archive_sha256</code>. It does not register or change the model. The response contains final metrics and prediction/learning durations.</p>
+    <p>The API runs small backtests during the request. The combined archives can contain up to {{ backtest_rows|number }} rows and {{ backtest_bytes|file_size }}. Use the <a href="https://github.com/online-ml/everbench/tree/main/tasks/enwiki_revert_risk/auto#evaluate">local replay command</a> for full English Wikipedia weeks.</p>
     <pre><code>curl -X POST http://127.0.0.1:8000/api/tasks/dummy/backtest \
   -H 'X-API-Key: …' \
   -H "X-Everbench-Artifact-Signature: $signature" \

@@ -6,7 +6,7 @@ import json
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import bindparam, delete, select, text
+from sqlalchemy import bindparam, delete, func, select, text
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
@@ -48,10 +48,15 @@ def archive_for_week(*, session: Session, task_name: str, event_date: date) -> A
 
 
 def next_archive_week(*, session: Session, task_name: str, cutoff: datetime) -> date | None:
-    """Return the oldest observation week with rows to archive."""
+    """Return the oldest unpublished observation week with live rows."""
+    published = select(ArchiveManifest.event_date).where(ArchiveManifest.task_name == task_name)
     assigned = session.scalar(
         select(BenchmarkEvent.archive_week)
-        .where(BenchmarkEvent.task_name == task_name, BenchmarkEvent.archive_week < cutoff.date())
+        .where(
+            BenchmarkEvent.task_name == task_name,
+            BenchmarkEvent.archive_week < cutoff.date(),
+            BenchmarkEvent.archive_week.not_in(published),
+        )
         .order_by(BenchmarkEvent.archive_week)
         .limit(1)
     )
@@ -61,6 +66,7 @@ def next_archive_week(*, session: Session, task_name: str, cutoff: datetime) -> 
             BenchmarkEvent.task_name == task_name,
             BenchmarkEvent.archive_week.is_(None),
             BenchmarkEvent.inserted_at < cutoff,
+            func.date(BenchmarkEvent.inserted_at, "weekday 0", "-6 days").not_in(published),
         )
         .order_by(BenchmarkEvent.inserted_at)
         .limit(1)
@@ -190,6 +196,7 @@ def record_archive(
     byte_size: int,
     label_count: int | None = None,
     format_version: int = 1,
+    live_rows_retained: bool = False,
 ) -> bool:
     inserted = session.scalar(
         insert(ArchiveManifest)
@@ -202,11 +209,50 @@ def record_archive(
             byte_size=byte_size,
             label_count=row_count if label_count is None else label_count,
             format_version=format_version,
+            live_rows_retained=live_rows_retained,
         )
         .on_conflict_do_nothing(index_elements=["task_name", "event_date"])
         .returning(ArchiveManifest.content_sha256)
     )
     return inserted is not None
+
+
+def next_retained_archive(*, session: Session, task_name: str, cutoff: datetime) -> ArchiveManifest | None:
+    """Return the oldest published week past SQLite retention."""
+    return session.scalar(
+        select(ArchiveManifest)
+        .where(
+            ArchiveManifest.task_name == task_name,
+            ArchiveManifest.live_rows_retained,
+            ArchiveManifest.event_date <= (cutoff - timedelta(weeks=1)).date(),
+        )
+        .order_by(ArchiveManifest.event_date)
+        .limit(1)
+    )
+
+
+def purge_retained_archive(*, session: Session, manifest: ArchiveManifest) -> int:
+    """Remove a sealed cohort after confirming it matches the published manifest."""
+    start, end = _week_bounds(week_start=manifest.event_date)
+    ids = list(
+        session.scalars(
+            text(
+                f"""SELECT event.event_id FROM benchmark_events AS event
+                    WHERE event.task_name = :task_name AND {WEEK_MEMBERSHIP}"""
+            ).bindparams(bindparam("start", type_=UTCDateTime()), bindparam("end", type_=UTCDateTime())),
+            {
+                "task_name": manifest.task_name,
+                "week_start": manifest.event_date.isoformat(),
+                "start": start,
+                "end": end,
+            },
+        )
+    )
+    if len(ids) != manifest.row_count:
+        raise RuntimeError(f"retained row count does not match archive {manifest.content_sha256}")
+    purge_archived_events(session=session, task_name=manifest.task_name, event_ids=ids)
+    manifest.live_rows_retained = False
+    return len(ids)
 
 
 def purge_archived_events(*, session: Session, task_name: str, event_ids: list[str]) -> None:

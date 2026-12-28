@@ -52,10 +52,18 @@ def test_archive_once_command_publishes_and_purges_in_child(*, tmp_path: Path) -
     }
     assert subprocess.check_output(command, text=True, env=environment).strip() == "1"
     assert subprocess.check_output(command, text=True, env=environment).strip() == "0"
+    with sessions() as session:
+        assert session.get(BenchmarkEvent, {"task_name": "dummy", "event_id": "old"}) is not None
+        assert session.scalars(select(ArchiveManifest)).one().live_rows_retained
+
+    purge = [sys.executable, "-m", "everbench.cli", "purge-archive-once", str(task_file)]
+    assert subprocess.check_output(purge, text=True, env=environment).strip() == "1"
+    assert subprocess.check_output(purge, text=True, env=environment).strip() == "0"
 
     with sessions() as session:
         assert session.get(BenchmarkEvent, {"task_name": "dummy", "event_id": "old"}) is None
         manifest = session.scalars(select(ArchiveManifest)).one()
+        assert not manifest.live_rows_retained
         assert manifest.format_version == 2
         assert manifest.event_date == boundary - timedelta(weeks=1)
         (row,) = pq.read_table(manifest.path).to_pylist()

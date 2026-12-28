@@ -45,7 +45,8 @@
                     <td{% if week in weekly_scores.pending_weeks %} class="week-in-progress"{% endif %} title="{{ score.observations|number }} scored observations">{{ "%.3f"|format(score.value) }}</td>
                   {% endif %}
                 {% else %}
-                  <td class="muted" aria-label="{{ 'Labels pending' if week in weekly_scores.pending_weeks else 'Score unavailable' }}">—</td>
+                  {% set reason = model.missing.get(week, 'Score unavailable') %}
+                  <td class="muted" title="{{ reason }}" aria-label="{{ reason }}">—</td>
                 {% endif %}
               {% endfor %}
             </tr>
