@@ -18,7 +18,7 @@
           <tr>
             {% for week in weekly_scores.weeks %}
               <th scope="col"{% if week == weekly_scores.ranking_week and week not in weekly_scores.pending_weeks %} aria-sort="{{ 'descending' if weekly_scores.bigger_is_better else 'ascending' }}"{% endif %}{% if week in weekly_scores.pending_weeks %} class="week-in-progress"{% endif %}>
-                <time datetime="{{ week.isoformat() }}" title="Week of {{ week.isoformat() }} UTC">W{{ week.isocalendar().week }}</time>
+                <time datetime="{{ week.isoformat() }}" title="Week of {{ week.isoformat() }} UTC">{{ iso_week_name(week=week, include_year=false) }}</time>
               </th>
             {% endfor %}
           </tr>

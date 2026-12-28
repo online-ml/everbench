@@ -20,7 +20,10 @@
     {% if archives %}
       <ul class="archive-list">
         {% for archive in archives %}
-          <li>week of {{ archive.event_date.isoformat() }} · <a href="{{ url_for('download_archive', task_name=task_name, content_sha256=archive.content_sha256) }}">{{ archive_download_name(task_name=task_name, manifest=archive) }}</a> · {{ archive.row_count|number }} records · {{ archive.byte_size|file_size if archive.byte_size is not none else archive.path|file_size }}</li>
+          <li>
+            <a href="{{ url_for('download_archive', task_name=task_name, content_sha256=archive.content_sha256) }}"><time datetime="{{ archive.event_date.isoformat() }}" title="Week of {{ archive.event_date.isoformat() }} UTC">{{ iso_week_name(week=archive.event_date) }}</time></a>
+            · {{ archive.row_count|number }} records · {{ archive.byte_size|file_size if archive.byte_size is not none else archive.path|file_size }}
+          </li>
         {% endfor %}
       </ul>
     {% else %}

@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -97,7 +98,7 @@ def test_task_page_renders_configured_weekly_metric(
     assert f'aria-sort="{direction}"' in response.text
     assert response.text.count('<th scope="colgroup" colspan="1">2027</th>') == 1
     assert response.text.count('<th scope="colgroup" colspan="2">2026</th>') == 1
-    assert '<time datetime="2027-01-04" title="Week of 2027-01-04 UTC">W1</time>' in response.text
+    assert '<time datetime="2027-01-04" title="Week of 2027-01-04 UTC">W01</time>' in response.text
     assert '<time datetime="2026-12-28" title="Week of 2026-12-28 UTC">W53</time>' in response.text
     assert '<td class="week-in-progress" title="48 scored observations">0.812</td>' in response.text
     assert f'data-model-dialog-url="/tasks/{task_name}/models/test-editor/detail"' in response.text
@@ -135,39 +136,41 @@ def test_task_dashboard_loads_refresh_behavior_and_configured_metrics(*, client:
     assert "No archives are available for this task." in response.text
 
 
-def test_task_dashboard_identifies_archive_downloads_by_filename(
-    *, client: FlaskClient, monkeypatch: pytest.MonkeyPatch
+def test_task_archive_uses_iso_week_in_label_and_download(
+    *, client: FlaskClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    path = "s3://everbench/task=dummy/week=2026-08-31/events-abc123.parquet"
-    monkeypatch.setattr(
-        archive_store,
-        "task_archives",
-        lambda session, task_name: [
-            SimpleNamespace(
-                path=path,
-                event_date=date(2026, 8, 31),
-                content_sha256="abc123def456789",
-                row_count=42,
-                byte_size=2048,
-                format_version=2,
-            )
-        ],
+    path = tmp_path / "events-abc123.parquet"
+    path.write_bytes(b"a" * 2048)
+    manifest = SimpleNamespace(
+        path=str(path),
+        event_date=date(2019, 12, 30),
+        content_sha256="abc123def456789",
+        row_count=42,
+        byte_size=2048,
+        format_version=2,
     )
+    monkeypatch.setattr(archive_store, "task_archives", lambda **kwargs: [manifest])
+    monkeypatch.setattr(archive_store, "task_archive", lambda **kwargs: manifest)
 
     response = client.get("/tasks/dummy")
 
     assert response.status_code == 200
     assert 'href="#archives">download past data</a>' in response.text
     assert 'href="/api/tasks/dummy/archives/abc123def456789"' in response.text
-    assert "week of 2026-08-31 ·" in response.text
-    assert ">dummy-2026-08-31-abc123def456.parquet</a> · 42 records · 2 KB" in response.text
-    assert path not in response.text
+    assert '<time datetime="2019-12-30" title="Week of 2019-12-30 UTC">2020-W01</time>' in response.text
+    assert "42 records · 2 KB" in response.text
+    assert str(path) not in response.text
+
+    download = client.get("/api/tasks/dummy/archives/abc123def456789")
+    assert download.status_code == 200
+    assert download.headers["Content-Disposition"] == "attachment; filename=dummy-2020-W01-abc123def456.parquet"
+    assert download.data == path.read_bytes()
 
     catalog = client.get("/api/tasks/dummy/archives")
     assert catalog.status_code == 200
     assert catalog.json == [
         {
-            "week_start": "2026-08-31",
+            "week_start": "2019-12-30",
             "content_sha256": "abc123def456789",
             "row_count": 42,
             "byte_size": 2048,
