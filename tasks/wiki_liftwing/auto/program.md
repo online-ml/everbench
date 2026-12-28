@@ -4,7 +4,7 @@ Improve the online model that predicts whether an English Wikipedia article edit
 
 ## Workspace
 
-Use a dedicated local worktree on `autoresearch/wiki-liftwing`. Fetch and fast-forward the branch before starting. Start from a clean checkout and report unexpected local changes before proceeding.
+Start from a clean checkout of `main` and pull with `git pull --ff-only`. Report unexpected local changes before proceeding.
 
 Edit only `tasks/wiki_liftwing/auto/model.py`. Use `prepare.py` and the task definition as fixed inputs. Use dependencies from the current environment. Store archives, candidate sources, and results outside the worktree.
 

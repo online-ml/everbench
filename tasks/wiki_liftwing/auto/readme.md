@@ -4,7 +4,7 @@ Test new features for predicting whether a Wikipedia edit will be reverted. The 
 
 ## Try a replay
 
-Use [uv](https://docs.astral.sh/uv/) and a clean worktree on `autoresearch/wiki-liftwing`. Open an SSH tunnel to the production archive API.
+Use [uv](https://docs.astral.sh/uv/) and a clean checkout of `main`. Open an SSH tunnel to the production archive API.
 
 ```bash
 ssh -N -L 127.0.0.1:8001:127.0.0.1:8000 beelink
