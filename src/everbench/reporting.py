@@ -59,10 +59,10 @@ def register_tasks(*, session: Session, task_names: list[str]) -> None:
 
 
 def task_stats(*, session: Session, task_name: str) -> dict[str, int]:
-    live_events = session.scalar(
-        select(func.count()).select_from(BenchmarkEvent).where(BenchmarkEvent.task_name == task_name)
+    live_events = (
+        select(func.count()).select_from(BenchmarkEvent).where(BenchmarkEvent.task_name == task_name).scalar_subquery()
     )
-    live_labels = session.scalar(
+    live_labels = (
         select(func.count())
         .select_from(BenchmarkLabel)
         .join(
@@ -71,17 +71,16 @@ def task_stats(*, session: Session, task_name: str) -> dict[str, int]:
             & (BenchmarkEvent.event_id == BenchmarkLabel.event_id),
         )
         .where(BenchmarkLabel.task_name == task_name, BenchmarkLabel.y != JSON_TYPE.NULL)
+        .scalar_subquery()
     )
-    archived_events, archived_labels = session.execute(
+    events, labels = session.execute(
         select(
-            func.coalesce(func.sum(ArchiveManifest.row_count), 0),
-            func.coalesce(func.sum(func.coalesce(ArchiveManifest.label_count, ArchiveManifest.row_count)), 0),
-        ).where(ArchiveManifest.task_name == task_name)
+            live_events + func.coalesce(func.sum(ArchiveManifest.row_count), 0),
+            live_labels
+            + func.coalesce(func.sum(func.coalesce(ArchiveManifest.label_count, ArchiveManifest.row_count)), 0),
+        ).where(ArchiveManifest.task_name == task_name, ArchiveManifest.live_rows_retained.is_(False))
     ).one()
-    return {
-        "events": int(live_events or 0) + int(archived_events),
-        "labels": int(live_labels or 0) + int(archived_labels),
-    }
+    return {"events": int(events), "labels": int(labels)}
 
 
 def task_leaderboard(*, session: Session, task_name: str) -> list[dict[str, Any]]:

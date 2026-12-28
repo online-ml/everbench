@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import runpy
+import subprocess
+import sys
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -164,13 +167,19 @@ def test_archive_keeps_predictions_before_purging_live_rows(
             CONFIG,
             archive_root=tmp_path,
             s3_bucket_name=None,
-            archive_after_days=0,
+            archive_after_days=7,
         ),
     )
 
     task = cast(TaskDefinition, SimpleNamespace(TASK_NAME=task_name, label_policy=None))
     assert archive.archive_once(sessions=sessions, task=task) == 1
     assert archive.archive_once(sessions=sessions, task=task) == 0
+    boundary = datetime.combine(week_start + timedelta(weeks=1), datetime.min.time(), tzinfo=UTC)
+    assert archive.purge_expired_archive(sessions=sessions, task=task, now=boundary + timedelta(days=6)) == 0
+    with sessions() as session:
+        assert reporting.task_stats(session=session, task_name=task_name) == {"events": 1, "labels": 1}
+        assert session.get(BenchmarkEvent, (task_name, event_id)) is not None
+    assert archive.purge_expired_archive(sessions=sessions, task=task, now=boundary + timedelta(days=7)) == 1
 
     with sessions() as session:
         assert session.get(BenchmarkEvent, {"task_name": task_name, "event_id": event_id}) is None
@@ -474,6 +483,14 @@ def test_weekly_replay_scores_only_the_source_week_and_survives_model_removal(
     start = datetime.combine(scored_week, datetime.min.time(), tzinfo=UTC)
     sunday = start + timedelta(days=6, hours=23, minutes=59)
     monday = start + timedelta(weeks=1)
+    model_path = tmp_path / "model.py"
+    model_path.write_text(
+        "class Model:\n"
+        "    def predict_one(self, *, event_id, event):\n"
+        "        return 0.5\n\n"
+        "def build_model():\n"
+        "    return Model()\n"
+    )
     events = [
         Observation(event_id="warmup", timestamp=(start - timedelta(minutes=1)).timestamp(), payload={}),
         Observation(event_id="positive", timestamp=sunday.timestamp(), payload={}),
@@ -494,7 +511,7 @@ def test_weekly_replay_scores_only_the_source_week_and_survives_model_removal(
                 for identifier, target in (("warmup", 0), ("positive", 1), ("negative", 0), ("unknown", None))
             ],
         )
-        payload = artifacts.dumps(model=WorkingModel())
+        payload = artifacts.dumps(model=runpy.run_path(str(model_path))["build_model"]())
         artifact = model_store.store_artifact(
             session=session, payload=payload, signature=artifacts.sign(payload=payload), metadata={}
         )
@@ -515,7 +532,28 @@ def test_weekly_replay_scores_only_the_source_week_and_survives_model_removal(
     monkeypatch.setattr(archive, "CONFIG", replace(CONFIG, archive_root=tmp_path, s3_bucket_name=None))
     assert archive.archive_once(sessions=sessions, task=task) == 1
     assert archive.archive_once(sessions=sessions, task=task) == 3
-    assert weekly_replay.score_next_week(sessions=sessions, task=task, now=now)
+
+    def unavailable(**kwargs):
+        raise OSError("Temporary storage failure")
+
+    def broken(**kwargs):
+        raise ValueError("Invalid prediction")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(archive, "read_archive", unavailable)
+        with pytest.raises(OSError, match="Temporary storage failure"):
+            weekly_replay.score_next_week(sessions=sessions, task=task, now=now)
+    with sessions() as session:
+        view = weekly.leaderboard(session=session, task=task, now=now)
+        assert view["rows"][0]["missing"][scored_week] == "Awaiting scoring"
+    with monkeypatch.context() as patch:
+        patch.setattr(archive, "replay_archive", broken)
+        assert weekly_replay.score_next_week(sessions=sessions, task=task, now=now)
+    with sessions() as session:
+        view = weekly.leaderboard(session=session, task=task, now=now)
+        assert view["rows"][0]["missing"][scored_week] == "Scoring failed"
+    assert not weekly_replay.score_next_week(sessions=sessions, task=task, now=now)
+    assert weekly_replay.score_next_week(sessions=sessions, task=task, now=now, retry=(scored_week, "weekly"))
     assert not weekly_replay.score_next_week(sessions=sessions, task=task, now=now)
 
     with sessions.begin() as session:
@@ -524,6 +562,27 @@ def test_weekly_replay_scores_only_the_source_week_and_survives_model_removal(
         assert score.week_start == scored_week
         assert (score.predictions, score.targets, score.scored) == (3, 2, 2)
         assert score.metrics["ROCAUC"] == 0.5
+        files = {
+            entry.content_sha256: {"path": entry.path, "content_sha256": entry.content_sha256}
+            for entry in archive_store.task_archives(session=session, task_name=task.TASK_NAME)
+        }
+        assert score.warmup_sha256 is not None
+        dataset = tmp_path / "dataset.json"
+        dataset.write_text(
+            json.dumps(
+                {"protocol": "weekly", "scored": files[score.archive_sha256], "warmup": files[score.warmup_sha256]}
+            )
+        )
+        evaluator = Path(__file__).resolve().parents[1] / "tasks/enwiki_revert_risk/auto/prepare.py"
+        local = json.loads(
+            subprocess.check_output(
+                [sys.executable, str(evaluator), "evaluate", "--dataset", str(dataset), "--model", str(model_path)],
+                text=True,
+            )
+        )
+        assert (local["scored_archive_id"], local["warmup_archive_id"]) == (score.archive_sha256, score.warmup_sha256)
+        assert local["metrics"] == score.metrics
+        assert (local["labels"], local["targets"]) == (score.scored, score.targets)
         assert model_store.delete_model(session=session, task_name=task.TASK_NAME, model_id="weekly")
         view = weekly.leaderboard(session=session, task=task, now=now)
         assert view["ranking_week"] == scored_week
@@ -588,6 +647,11 @@ def test_weekly_reference_scores_recorded_predictions_with_partial_coverage(
         assert score.error is None
         assert (score.week_start, score.predictions, score.targets, score.scored) == (week, 3, 3, 2)
         assert score.metrics["ROCAUC"] == 1.0
+        manifest = archive_store.archive_for_week(session=session, task_name=task.TASK_NAME, event_date=week)
+        assert manifest is not None
+        labeled = [row for row in pq.read_table(manifest.path).to_pylist() if row["label"] is not None]
+        assert len(labeled) == score.targets
+        assert sum(any(p["status"] == "predicted" for p in row["predictions"]) for row in labeled) == score.scored
         view = weekly.leaderboard(session=session, task=task, now=now)
         (row,) = view["rows"]
         assert row["active"] and row["recorded"]

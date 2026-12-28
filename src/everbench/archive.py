@@ -321,11 +321,10 @@ def archive_week_closed(*, week_start: date, cutoff: datetime) -> bool:
     return cutoff >= week_end
 
 
-def archive_cutoff(*, task: TaskDefinition, now: datetime, minimum_days: int) -> datetime:
-    """Wait for delayed labels and the configured minimum archive age."""
+def archive_cutoff(*, task: TaskDefinition, now: datetime) -> datetime:
+    """Wait for the task's labeling horizon before publishing the archive."""
     label_delay = timedelta(seconds=task.label_policy.close_after_seconds if task.label_policy else 0)
-    retention = max(label_delay, timedelta(days=minimum_days))
-    return now - retention
+    return now - label_delay
 
 
 def archive_once(*, sessions: sessionmaker[Session], task: TaskDefinition) -> int:
@@ -337,7 +336,7 @@ def archive_once(*, sessions: sessionmaker[Session], task: TaskDefinition) -> in
     """
     if not storage_configured():
         raise RuntimeError("configure S3_BUCKET_NAME or EVERBENCH_ARCHIVE_ROOT for durable archives")
-    cutoff = archive_cutoff(task=task, now=datetime.now(UTC), minimum_days=CONFIG.archive_after_days)
+    cutoff = archive_cutoff(task=task, now=datetime.now(UTC))
     with sessions() as session:
         week_start = archive_store.next_archive_week(session=session, task_name=task.TASK_NAME, cutoff=cutoff)
         if week_start is None:
@@ -346,6 +345,8 @@ def archive_once(*, sessions: sessionmaker[Session], task: TaskDefinition) -> in
             return 0
     with sessions.begin() as session:
         event_store.lock_task_ingest(session=session, task_name=task.TASK_NAME)
+        if archive_store.archive_for_week(session=session, task_name=task.TASK_NAME, event_date=week_start):
+            return 0
         if not archive_store.archive_week_ready(session=session, task_name=task.TASK_NAME, week_start=week_start):
             return 0
         archive_store.seal_week(session=session, task_name=task.TASK_NAME, week_start=week_start)
@@ -362,7 +363,6 @@ def archive_once(*, sessions: sessionmaker[Session], task: TaskDefinition) -> in
         rows.sort(key=lambda row: row["observation_order"])
     records = [_record(row=row, format_version=format_version) for row in rows]
     published = _publish_records(task_name=task.TASK_NAME, week_start=week_start, records=records)
-    event_ids = [record["event_id"] for record in records]
     with sessions.begin() as session:
         inserted = archive_store.record_archive(
             session=session,
@@ -374,16 +374,32 @@ def archive_once(*, sessions: sessionmaker[Session], task: TaskDefinition) -> in
             byte_size=published.byte_size,
             label_count=sum(row["y"] is not None for row in rows),
             format_version=format_version,
+            live_rows_retained=True,
         )
         if not inserted:
             existing = archive_store.archive_for_week(session=session, task_name=task.TASK_NAME, event_date=week_start)
             if existing is None or existing.content_sha256 != published.content_sha256:
                 raise RuntimeError(f"archive week {task.TASK_NAME}/{week_start} already has a different file")
-        # The manifest commits with the delete, and only after the immutable
-        # file was atomically published. A failed cycle leaves source rows for
-        # the next periodic attempt.
-        archive_store.purge_archived_events(session=session, task_name=task.TASK_NAME, event_ids=event_ids)
-    return published.row_count
+    return published.row_count if inserted else 0
+
+
+def purge_expired_archive(*, sessions: sessionmaker[Session], task: TaskDefinition, now: datetime) -> int:
+    """Purge one published cohort after its SQLite retention period ends."""
+    cutoff = now - timedelta(days=CONFIG.archive_after_days)
+    with sessions() as session:
+        manifest = archive_store.next_retained_archive(session=session, task_name=task.TASK_NAME, cutoff=cutoff)
+    if manifest is None:
+        return 0
+    if archive_size(location=manifest.path) != manifest.byte_size:
+        raise ValueError(f"archive {manifest.content_sha256} has an unexpected byte count")
+    with sessions.begin() as session:
+        event_store.lock_task_ingest(session=session, task_name=task.TASK_NAME)
+        current = archive_store.task_archive(
+            session=session, task_name=task.TASK_NAME, content_sha256=manifest.content_sha256
+        )
+        if current is None or not current.live_rows_retained:
+            return 0
+        return archive_store.purge_retained_archive(session=session, manifest=current)
 
 
 def latest_labelled_examples(*, manifests: list, limit: int = 5) -> list[LabelledExample]:

@@ -43,6 +43,8 @@ def _log_failure(*, context: str, name: str, error: BaseException) -> None:
 
 
 def _run_archive_command(*, command: str, task: TaskDefinition, stop: threading.Event) -> int:
+    if stop.is_set():
+        return 0
     args = [sys.executable, "-m", "everbench.cli", command, task.__file__]
     with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as process:
         while not stop.is_set():
@@ -183,6 +185,12 @@ def run_task(
             except Exception:
                 # Source rows remain in SQLite and a later cycle retries.
                 logging.exception("archiver cycle failed")
+            try:
+                count = _run_archive_command(command="purge-archive-once", task=task, stop=stop)
+                if count:
+                    logging.info("purged %d archived SQLite rows for %s", count, task.TASK_NAME)
+            except Exception:
+                logging.exception("archive retention cycle failed")
             stop.wait(CONFIG.archive_interval_seconds)
 
     def reclaim_cache() -> None:

@@ -69,6 +69,7 @@ def test_task_page_renders_configured_weekly_metric(
                     "model_id": "test-editor",
                     "active": True,
                     "created_at": datetime(2026, 12, 13, tzinfo=UTC),
+                    "missing": {missing: "Legacy archive"},
                     "scores": {
                         prior: {"value": 0.8532, "observations": 128},
                         current: {"value": 0.812, "observations": 48},
@@ -79,6 +80,7 @@ def test_task_page_renders_configured_weekly_metric(
                     "active": True,
                     "recorded": True,
                     "created_at": datetime(2026, 12, 13, tzinfo=UTC),
+                    "missing": {current: "Labels pending", missing: "Legacy archive"},
                     "scores": {prior: {"value": 0.815, "observations": 120, "targets": 128}},
                 },
             ],
@@ -104,7 +106,8 @@ def test_task_page_renders_configured_weekly_metric(
     assert "120 of 128 labeled edits scored" in response.text
     assert "93.8% coverage" in response.text
     assert '<td title="128 scored observations">0.853</td>' in response.text
-    assert 'aria-label="Score unavailable"' in response.text
+    assert 'aria-label="Legacy archive"' in response.text
+    assert 'aria-label="Labels pending"' in response.text
 
 
 def test_old_wiki_slug_resolves_to_new_task(*, client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> None:
