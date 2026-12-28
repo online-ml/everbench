@@ -113,7 +113,25 @@ def archive_rows(*, session: Session, task_name: str, week_start: date) -> list[
         text(
             f"""SELECT event.event_id, event.sequence, event.event_time, event.inserted_at, event.event,
                       event.replay_order AS observation_order, label.y, label.reason, label.available_at,
-                      ready.replay_order AS resolution_order, ready.ready_at
+                      ready.replay_order AS resolution_order, ready.ready_at,
+                      (
+                          SELECT json_group_array(json_object(
+                              'model_id', model_id,
+                              'model_created_at', replace(model_created_at, ' ', 'T') || '+00:00',
+                              'artifact_id', artifact_id,
+                              'predicted_at', replace(predicted_at, ' ', 'T') || '+00:00',
+                              'status', prediction_status,
+                              'prediction_json', prediction
+                          ))
+                          FROM (
+                              SELECT state.model_id, model.created_at AS model_created_at, model.artifact_id,
+                                     state.predicted_at, state.prediction_status, state.prediction
+                              FROM benchmark_model_events AS state
+                              JOIN benchmark_models AS model USING (task_name, model_id)
+                              WHERE state.task_name = event.task_name AND state.event_id = event.event_id
+                              ORDER BY state.model_id
+                          )
+                      ) AS predictions
                FROM benchmark_events AS event
                JOIN benchmark_labels AS label USING (task_name, event_id)
                LEFT JOIN benchmark_ready_labels AS ready USING (task_name, event_id)
@@ -135,6 +153,7 @@ def archive_rows(*, session: Session, task_name: str, week_start: date) -> list[
             inserted_at=UTCDateTime(),
             available_at=UTCDateTime(),
             ready_at=UTCDateTime(),
+            predictions=JSON_TYPE,
         ),
         {"task_name": task_name, "start": start, "end": end, "week_start": week_start.isoformat()},
     ).mappings()

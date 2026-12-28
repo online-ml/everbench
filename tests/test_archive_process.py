@@ -8,6 +8,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pyarrow as pa
 import pyarrow.parquet as pq
 from sqlalchemy import select
 
@@ -61,6 +62,9 @@ def test_archive_once_command_publishes_and_purges_in_child(*, tmp_path: Path) -
     assert row["observation_order"] < row["resolution_order"]
     assert row["label_source_at"] == source_label_at.isoformat()
     assert datetime.fromisoformat(row["label_available_at"]) > source_label_at
+    assert row["predictions"] == []
+    prediction_type = pq.read_schema(manifest.path).field("predictions").type
+    assert prediction_type.value_type.field("prediction_json").type == pa.string()
     with sessions.begin() as session:
         event_store.add_events(
             session=session,

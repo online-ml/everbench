@@ -217,6 +217,7 @@ def _record(*, row: dict, format_version: int) -> dict:
         "label": row["y"],
         "label_reason": row["reason"],
         "label_available_at": row["available_at"].isoformat(),
+        "predictions": row["predictions"],
     }
     if format_version == 2:
         record.update(
@@ -235,6 +236,21 @@ def _publish_records(*, task_name: str, week_start: date, records: list[dict]) -
 
     identity = {"task_name": task_name, "records": records}
     table = pa.Table.from_pylist(records)
+    # Empty lists and skipped predictions must have the same schema as scores.
+    prediction_type = pa.list_(
+        pa.struct(
+            [
+                ("artifact_id", pa.string()),
+                ("model_created_at", pa.string()),
+                ("model_id", pa.string()),
+                ("predicted_at", pa.string()),
+                ("prediction_json", pa.string()),
+                ("status", pa.string()),
+            ]
+        )
+    )
+    index = table.schema.get_field_index("predictions")
+    table = table.set_column(index, "predictions", table.column(index).cast(prediction_type))
     if "observation_order" in table.column_names:
         identity["week_start"] = week_start.isoformat()
         table = table.replace_schema_metadata({b"everbench.week_start": week_start.isoformat().encode()})

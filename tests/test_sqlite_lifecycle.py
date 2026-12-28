@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from uuid import uuid4
 
+import pyarrow.parquet as pq
 import pytest
 from river import metrics
 from sqlalchemy import select
@@ -80,7 +82,7 @@ def signing_key(*, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERBENCH_MODEL_SIGNING_KEY", "sqlite-test-signing-key")
 
 
-def test_archive_removes_predictions_before_events(
+def test_archive_keeps_predictions_before_purging_live_rows(
     *, sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     task_name = f"archive-test-{uuid4()}"
@@ -116,15 +118,31 @@ def test_archive_removes_predictions_before_events(
             session=session, task_name=task_name, model_id="retired", owner="test", artifact_id=artifact.artifact_id
         )
         registration.active = False
+        skipped, _ = model_store.register_model(
+            session=session, task_name=task_name, model_id="missing", owner="test", artifact_id=artifact.artifact_id
+        )
+        skipped.active = False
         session.flush()
-        session.add(
-            ModelEventState(
-                task_name=task_name,
-                event_id=event_id,
-                model_id="retired",
-                prediction=0.5,
-                prediction_status="predicted",
-            )
+        artifact_id = artifact.artifact_id
+        model_created_at = registration.created_at.isoformat()
+        session.add_all(
+            [
+                ModelEventState(
+                    task_name=task_name,
+                    event_id=event_id,
+                    model_id="retired",
+                    prediction={"positive": 0.75, "negative": 0.25},
+                    prediction_status="predicted",
+                    predicted_at=inserted_at,
+                ),
+                ModelEventState(
+                    task_name=task_name,
+                    event_id=event_id,
+                    model_id="missing",
+                    prediction_status="skipped",
+                    prediction_reason="unavailable",
+                ),
+            ]
         )
 
     monkeypatch.setattr(
@@ -156,6 +174,19 @@ def test_archive_removes_predictions_before_events(
         manifests = list(session.scalars(select(ArchiveManifest).where(ArchiveManifest.task_name == task_name)))
         assert len(manifests) == 1
         assert manifests[0].row_count == 1
+        (row,) = pq.read_table(manifests[0].path, columns=["predictions"]).to_pylist()
+        missing, predicted = row["predictions"]
+        assert missing["model_id"] == "missing"
+        assert missing["status"] == "skipped"
+        assert missing["prediction_json"] is None
+        assert json.loads(predicted.pop("prediction_json")) == {"positive": 0.75, "negative": 0.25}
+        assert predicted == {
+            "artifact_id": artifact_id,
+            "model_created_at": model_created_at,
+            "model_id": "retired",
+            "predicted_at": inserted_at.isoformat(),
+            "status": "predicted",
+        }
         assert (
             archive_store.archive_for_week(session=session, task_name=task_name, event_date=manifests[0].event_date)
             == manifests[0]
