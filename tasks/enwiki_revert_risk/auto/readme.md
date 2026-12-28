@@ -1,30 +1,31 @@
 # English Wikipedia Revert Risk autoresearch
 
-Test new features for predicting whether a Wikipedia edit will be reverted. The agent edits only [model.py](model.py). [prepare.py](prepare.py) downloads an archive and evaluates candidates on your laptop. [program.md](program.md) defines the experiment rules.
+[prepare.py](prepare.py) uses the weekly benchmark's replay engine. [program.md](program.md) defines the research workflow.
 
-## Try a replay
+## Prepare a dataset
 
-Use [uv](https://docs.astral.sh/uv/) and a clean checkout of `main`. Open an SSH tunnel to the production archive API.
+Use [uv](https://docs.astral.sh/uv/) and a clean checkout. Open an SSH tunnel to the production archive API.
 
 ```bash
 ssh -N -L 127.0.0.1:8001:127.0.0.1:8000 beelink
 ```
 
-From the worktree root in another terminal, download the latest published archive.
+From the worktree root in another terminal, download the latest eligible dataset.
 
 ```bash
 export EVERBENCH_URL=http://127.0.0.1:8001
-uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare.py download
+RUN=$(mktemp -d)
+uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare.py download --directory "$RUN"
 ```
 
-Set `ARCHIVE_PATH` to the `path` in the download output. Replay the starting model to print ROCAUC, LogLoss, prediction and label counts, and timings.
+The dataset pins the scored week and the immediately preceding warm-up week. Each week covers edits made Monday through Sunday UTC. Replay follows the order in which Everbench received the edits and resolved their labels. The weekly score uses exact ROC AUC.
+
+Use `download --legacy` for an explicit comparison on one older archive. That mode uses the original timestamps and approximate ROCAUC.
+
+## Evaluate
 
 ```bash
-uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare.py evaluate --archive "$ARCHIVE_PATH"
+uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare.py evaluate --dataset "$RUN/dataset.json"
 ```
 
-## Run an agent
-
-Start your coding agent from the same worktree and ask it to follow [program.md](program.md). It can try as many candidates as fit in one hour. Replays use the same archive, and results stay outside the worktree.
-
-Each archive covers edits received Monday through Sunday UTC. Everbench waits for their labels before publication. The local archive stays available for replay after you close the tunnel.
+Use `--model PATH` to evaluate a saved candidate. Each replay starts from a fresh model and prints scores, coverage, timings, and archive IDs. Reuse the same dataset file for every candidate. You can close the tunnel after the download.

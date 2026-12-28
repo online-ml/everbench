@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -10,7 +11,13 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from everbench import event_store
-from everbench.schema import JSON_TYPE, ArchiveManifest, BenchmarkEvent, BenchmarkLabel, UTCDateTime
+from everbench.records import utc_week_start
+from everbench.schema import JSON_TYPE, ArchiveManifest, ArchiveWeekSeal, BenchmarkEvent, BenchmarkLabel, UTCDateTime
+
+WEEK_MEMBERSHIP = """(
+    event.archive_week = :week_start
+    OR (event.archive_week IS NULL AND event.inserted_at >= :start AND event.inserted_at < :end)
+)"""
 
 
 def task_archives(*, session: Session, task_name: str) -> list[ArchiveManifest]:
@@ -41,14 +48,29 @@ def archive_for_week(*, session: Session, task_name: str, event_date: date) -> A
 
 
 def next_archive_week(*, session: Session, task_name: str, cutoff: datetime) -> date | None:
-    """Return the oldest UTC availability week old enough to archive."""
-    earliest = session.scalar(
+    """Return the oldest observation week with rows to archive."""
+    assigned = session.scalar(
+        select(BenchmarkEvent.archive_week)
+        .where(BenchmarkEvent.task_name == task_name, BenchmarkEvent.archive_week < cutoff.date())
+        .order_by(BenchmarkEvent.archive_week)
+        .limit(1)
+    )
+    legacy = session.scalar(
         select(BenchmarkEvent.inserted_at)
-        .where(BenchmarkEvent.task_name == task_name, BenchmarkEvent.inserted_at < cutoff)
+        .where(
+            BenchmarkEvent.task_name == task_name,
+            BenchmarkEvent.archive_week.is_(None),
+            BenchmarkEvent.inserted_at < cutoff,
+        )
         .order_by(BenchmarkEvent.inserted_at)
         .limit(1)
     )
-    return earliest.date() - timedelta(days=earliest.weekday()) if earliest else None
+    legacy_week = utc_week_start(timestamp=legacy) if legacy else None
+    return min((week for week in (assigned, legacy_week) if week is not None), default=None)
+
+
+def seal_week(*, session: Session, task_name: str, week_start: date) -> None:
+    session.execute(insert(ArchiveWeekSeal).values(task_name=task_name, week_start=week_start).on_conflict_do_nothing())
 
 
 def _week_bounds(*, week_start: date) -> tuple[datetime, datetime]:
@@ -57,7 +79,7 @@ def _week_bounds(*, week_start: date) -> tuple[datetime, datetime]:
 
 
 def archive_week_ready(*, session: Session, task_name: str, week_start: date) -> bool:
-    """Return whether every event in a closed availability week is complete."""
+    """Return whether every event in the observation week is complete."""
     start, end = _week_bounds(week_start=week_start)
     incomplete = session.scalar(
         text(
@@ -66,7 +88,7 @@ def archive_week_ready(*, session: Session, task_name: str, week_start: date) ->
                      FROM benchmark_events AS event
                      LEFT JOIN benchmark_labels AS label USING (task_name, event_id)
                     WHERE event.task_name = :task_name
-                      AND event.inserted_at >= :start AND event.inserted_at < :end
+                      AND {WEEK_MEMBERSHIP}
                       AND (
                           label.event_id IS NULL OR EXISTS (
                               SELECT 1 FROM benchmark_models AS model
@@ -76,23 +98,29 @@ def archive_week_ready(*, session: Session, task_name: str, week_start: date) ->
                           )
                       )
                )"""
-        ).bindparams(bindparam("start", type_=UTCDateTime()), bindparam("end", type_=UTCDateTime())),
-        {"task_name": task_name, "start": start, "end": end},
+        ).bindparams(
+            bindparam("start", type_=UTCDateTime()),
+            bindparam("end", type_=UTCDateTime()),
+        ),
+        {"task_name": task_name, "start": start, "end": end, "week_start": week_start.isoformat()},
     )
     return not bool(incomplete)
 
 
 def archive_rows(*, session: Session, task_name: str, week_start: date) -> list[dict[str, Any]]:
-    """Load one complete availability week in deterministic replay order."""
+    """Load one complete observation week in deterministic replay order."""
     start, end = _week_bounds(week_start=week_start)
+    parameters = {"task_name": task_name, "start": start, "end": end, "week_start": week_start.isoformat()}
     rows = session.execute(
         text(
             f"""SELECT event.event_id, event.sequence, event.event_time, event.inserted_at, event.event,
-                      label.y, label.reason, label.available_at
+                      event.replay_order AS observation_order, label.y, label.reason, label.available_at,
+                      ready.replay_order AS resolution_order, ready.ready_at
                FROM benchmark_events AS event
                JOIN benchmark_labels AS label USING (task_name, event_id)
+               LEFT JOIN benchmark_ready_labels AS ready USING (task_name, event_id)
                WHERE event.task_name = :task_name
-                 AND event.inserted_at >= :start AND event.inserted_at < :end
+                 AND {WEEK_MEMBERSHIP}
                  AND NOT EXISTS (
                    SELECT 1 FROM benchmark_models AS model
                    WHERE model.task_name = event.task_name AND model.active
@@ -108,10 +136,47 @@ def archive_rows(*, session: Session, task_name: str, week_start: date) -> list[
             event_time=UTCDateTime(),
             inserted_at=UTCDateTime(),
             available_at=UTCDateTime(),
+            ready_at=UTCDateTime(),
+            predictions=JSON_TYPE,
         ),
-        {"task_name": task_name, "start": start, "end": end},
+        parameters,
     ).mappings()
-    return [dict(row) for row in rows]
+    archive = {row["event_id"]: dict(row, predictions=[]) for row in rows}
+    if not archive:
+        return []
+    predictions = session.execute(
+        text(
+            f"""SELECT event.event_id, model.model_id, model.created_at AS model_created_at, model.artifact_id,
+                       state.predicted_at, state.prediction_status, state.prediction
+                FROM benchmark_events AS event
+                JOIN benchmark_model_events AS state USING (task_name, event_id)
+                JOIN benchmark_models AS model ON model.task_name = state.task_name AND model.model_id = state.model_id
+                WHERE event.task_name = :task_name AND {WEEK_MEMBERSHIP}"""
+        )
+        .bindparams(bindparam("start", type_=UTCDateTime()), bindparam("end", type_=UTCDateTime()))
+        .columns(model_created_at=UTCDateTime(), predicted_at=UTCDateTime()),
+        parameters,
+    )
+    for prediction in predictions:
+        row = archive.get(prediction.event_id)
+        if row is None:
+            continue
+        # SQLite can store numeric JSON as numbers. Serialize those directly
+        # in Python to preserve their precision. Other outputs already contain JSON text.
+        value = prediction.prediction
+        row["predictions"].append(
+            {
+                "model_id": prediction.model_id,
+                "model_created_at": prediction.model_created_at.isoformat(),
+                "artifact_id": prediction.artifact_id,
+                "predicted_at": prediction.predicted_at.isoformat(),
+                "status": prediction.prediction_status,
+                "prediction_json": json.dumps(value) if isinstance(value, int | float) else value,
+            }
+        )
+    for row in archive.values():
+        row["predictions"].sort(key=lambda result: result["model_id"])
+    return list(archive.values())
 
 
 def record_archive(
@@ -124,6 +189,7 @@ def record_archive(
     row_count: int,
     byte_size: int,
     label_count: int | None = None,
+    format_version: int = 1,
 ) -> bool:
     inserted = session.scalar(
         insert(ArchiveManifest)
@@ -135,6 +201,7 @@ def record_archive(
             row_count=row_count,
             byte_size=byte_size,
             label_count=row_count if label_count is None else label_count,
+            format_version=format_version,
         )
         .on_conflict_do_nothing(index_elements=["task_name", "event_date"])
         .returning(ArchiveManifest.content_sha256)

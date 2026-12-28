@@ -1,0 +1,46 @@
+<section>
+  <h2 id="weekly-heading">Weekly leaderboard</h2>
+  {% if weekly_scores.rows %}
+    <div class="table-scroll" tabindex="0" role="region" aria-labelledby="weekly-heading">
+      <table class="weekly-leaderboard">
+        <caption>{{ weekly_scores.metric_name }} by ISO week (UTC). Italic weeks are still receiving labels.</caption>
+        <colgroup></colgroup>
+        {% for year, span in weekly_scores.year_spans %}
+          <colgroup span="{{ span }}"></colgroup>
+        {% endfor %}
+        <thead>
+          <tr>
+            <th scope="col" rowspan="2" class="weekly-model-heading">Model</th>
+            {% for year, span in weekly_scores.year_spans %}
+              <th scope="colgroup" colspan="{{ span }}">{{ year }}</th>
+            {% endfor %}
+          </tr>
+          <tr>
+            {% for week in weekly_scores.weeks %}
+              <th scope="col"{% if week == weekly_scores.ranking_week and week not in weekly_scores.pending_weeks %} aria-sort="{{ 'descending' if weekly_scores.bigger_is_better else 'ascending' }}"{% endif %}{% if week in weekly_scores.pending_weeks %} class="week-in-progress"{% endif %}>
+                <time datetime="{{ week.isoformat() }}" title="Week of {{ week.isoformat() }} UTC">W{{ week.isocalendar().week }}</time>
+              </th>
+            {% endfor %}
+          </tr>
+        </thead>
+        <tbody>
+          {% for model in weekly_scores.rows %}
+            <tr>
+              <th scope="row" title="Registered {{ model.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ model.model_id }}</th>
+              {% for week in weekly_scores.weeks %}
+                {% set score = model.scores.get(week) %}
+                {% if score and score.value is not none %}
+                  <td{% if week in weekly_scores.pending_weeks %} class="week-in-progress"{% endif %} title="{{ score.observations|number }} scored observations">{{ "%.3f"|format(score.value) }}</td>
+                {% else %}
+                  <td class="muted" aria-label="{{ 'Labels pending' if week in weekly_scores.pending_weeks else 'Score unavailable' }}">—</td>
+                {% endif %}
+              {% endfor %}
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <p class="muted">No weekly {{ weekly_scores.metric_name }} scores yet.</p>
+  {% endif %}
+</section>

@@ -18,17 +18,17 @@ def test_archive_waits_for_the_complete_week() -> None:
     )
 
 
-def test_september_seventh_week_waits_until_label_delay_plus_one_day() -> None:
+def test_september_seventh_week_waits_for_the_label_horizon() -> None:
     week_start = date(2026, 9, 7)
     task = load_task(path=Path("tasks/enwiki_revert_risk/task.py"))
 
     assert not archive_week_closed(
         week_start=week_start,
-        cutoff=archive_cutoff(task=task, now=datetime(2026, 9, 16, 23, 59, 59, tzinfo=UTC), minimum_days=1),
+        cutoff=archive_cutoff(task=task, now=datetime(2026, 9, 16, 0, 0, 59, tzinfo=UTC), minimum_days=1),
     )
     assert archive_week_closed(
         week_start=week_start,
-        cutoff=archive_cutoff(task=task, now=datetime(2026, 9, 17, 0, 1, tzinfo=UTC), minimum_days=1),
+        cutoff=archive_cutoff(task=task, now=datetime(2026, 9, 16, 0, 1, tzinfo=UTC), minimum_days=1),
     )
 
 
@@ -40,9 +40,9 @@ def test_archive_minimum_can_extend_task_label_delay() -> None:
     )
 
 
-def test_short_label_horizon_is_included_in_archive_cutoff() -> None:
+def test_archive_uses_the_minimum_age_for_a_short_label_horizon() -> None:
     task = load_task(path=Path("tasks/dummy/task.py"))
 
     assert archive_cutoff(task=task, now=datetime(2026, 9, 15, tzinfo=UTC), minimum_days=1) == datetime(
-        2026, 9, 13, 23, 58, 57, tzinfo=UTC
+        2026, 9, 14, tzinfo=UTC
     )

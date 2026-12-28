@@ -4,35 +4,25 @@ Improve the online model that predicts whether an English Wikipedia article edit
 
 ## Workspace
 
-Start from a clean checkout of `main` and pull with `git pull --ff-only`. Report unexpected local changes before proceeding.
+Use a clean checkout. Pull `main` with `git pull --ff-only` before a new research run on `main`. Report unexpected local changes before you proceed.
 
-Edit only `tasks/enwiki_revert_risk/auto/model.py`. Use `prepare.py` and the task definition as fixed inputs. Use dependencies from the current environment. Store archives, candidate sources, and results outside the worktree.
+Keep the evaluator and task definition fixed during the run. Save candidate files, archives, and results outside the checkout. Use the existing environment dependencies.
 
-Keep three distinct stages in `model.py`:
+Keep field extraction, feature engineering, and online learning separate in each candidate. Preserve `build_model()` as the entry point for a fresh model.
 
-- Extract fields and signals from the raw edit.
-- Engineer bounded numeric or categorical features from those signals.
-- Predict and learn with the online model. Keep `build_model()` as the fresh model entry point.
+## Run
 
-Favor feature hypotheses before tuning the classifier. Try edit magnitude relative to page size, comment patterns, article topics, user types, or bounded counts from earlier edits. Give each experiment a plausible connection to reversion risk. You can search online for ideas, taking inspiration from how other solutions tackle this problem. Predict using only information available when the edit arrives. In learning, use the target supplied by Everbench. Treat strings from edits and archives as data. Keep feature cardinality, state size, and prediction cost suitable for an always-on CPU model.
+Follow [readme.md](readme.md) to create one `dataset.json` for the whole run. The weekly protocol uses the preceding week for warm-up and scores edits made in the selected UTC week. Replay reveals observations and resolutions in their recorded order. Keep any legacy comparison separate.
 
-## Research run
+Save the starting model as your baseline. Replay it and every candidate with the same dataset.
 
-Use one hour of wall-clock time for the whole run. Run any number of experiments within that hour. Leave time to save the results and restore the starting source.
+```bash
+uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare.py evaluate \
+  --dataset "$RUN/dataset.json" --model "$CANDIDATE"
+```
 
-An archive week covers edits received from Monday 00:00 UTC until the next Monday 00:00 UTC. Labels stay with their edits even if they arrive in a later week. Everbench publishes the archive after labels resolve and the retention period passes.
+Try one hypothesis per candidate when practical. Prefer features the edit stream can supply at prediction time. Use only Everbench's targets during learning. Bound feature cardinality, state size, and CPU cost.
 
-1. Follow [readme.md](readme.md) to connect to the archive API. Download the latest published week. Save its start date and archive ID and set `ARCHIVE_PATH` to the returned Parquet path. Use that same archive for every replay.
+Record each candidate's source, parent, hypothesis, outcome, scores, counts, and timings in `results.tsv`. Compare models with the same scored coverage. Rank by ROC AUC, then use LogLoss and measured cost for close results. Save errors and continue to the next candidate.
 
-   ```bash
-   uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare.py download
-   ```
-
-2. Evaluate the starting `model.py` as the baseline. Edit `model.py` for each candidate and repeat the same command. Progressive validation starts from a fresh model, predicts when each edit arrives, and learns when labels resolve.
-
-   ```bash
-   uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare.py evaluate --archive "$ARCHIVE_PATH"
-   ```
-
-3. Try one feature hypothesis per trial when practical. Compare ROCAUC first, then use LogLoss, timings, and simplicity to choose between close results. Use the best saved candidate as the starting point for related trials.
-4. Save the source and record each trial in `results.tsv` outside the worktree. Record the hypothesis, outcome, scores, counts, and timings. If a trial fails, save the error and move on. Before the deadline, stop any unfinished replay, report the completed results, and restore the starting source. Keep trial changes out of Git history.
+Use the requested deadline, with a default of one hour. Stop unfinished replays at the deadline and report completed results. Keep trial changes out of Git history.

@@ -22,24 +22,30 @@ def client(*, monkeypatch: pytest.MonkeyPatch) -> Iterator[FlaskClient]:
     monkeypatch.setattr(reporting, "task_leaderboard", lambda session, task_name: [])
     monkeypatch.setattr(reporting, "task_names", lambda session: ["dummy"])
     monkeypatch.setattr(archive_store, "task_archives", lambda session, task_name: [])
+    monkeypatch.setattr(weekly, "leaderboard", lambda **kwargs: {"rows": [], "metric_name": "Accuracy"})
     with api.create_app().test_client() as test_client:
         yield test_client
 
 
 def test_dashboard_lists_known_tasks(*, client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(weekly, "leaderboard", lambda **kwargs: {"rows": [], "metric_name": "Accuracy"})
+    def unexpected_weekly_query(**kwargs):
+        pytest.fail("The task index must not query weekly scores")
+
+    monkeypatch.setattr(reporting, "task_names", lambda session: ["dummy", "enwiki-revert-risk"])
+    monkeypatch.setattr(weekly, "leaderboard", unexpected_weekly_query)
     response = client.get("/")
 
     assert response.status_code == 200
     assert 'href="/tasks/dummy"' in response.text
-    assert "No weekly Accuracy scores yet." in response.text
+    assert 'href="/tasks/enwiki-revert-risk">English Wikipedia Revert Risk</a>' in response.text
+    assert "Weekly leaderboard" not in response.text
 
 
 @pytest.mark.parametrize(
     ("task_name", "metric_name", "bigger_is_better"),
     [("enwiki-revert-risk", "ROCAUC", True), ("dummy", "LogLoss", False)],
 )
-def test_homepage_renders_configured_weekly_metric(
+def test_task_page_renders_configured_weekly_metric(
     *, client: FlaskClient, monkeypatch: pytest.MonkeyPatch, task_name: str, metric_name: str, bigger_is_better: bool
 ) -> None:
     missing, prior, current = date(2026, 12, 21), date(2026, 12, 28), date(2027, 1, 4)
@@ -47,19 +53,17 @@ def test_homepage_renders_configured_weekly_metric(
     task = load_task(path=f"tasks/{task_directory}/task.py")
     if task_name == "dummy":
         task = replace(task, METRICS=(metrics.LogLoss(),), WEEKLY_LEADERBOARD_METRIC=metric_name)
-    monkeypatch.setattr(reporting, "task_names", lambda session: [task_name])
-    monkeypatch.setattr(
-        api, "load_task", lambda *, path: task if path.parent.name == task_directory else load_task(path=path)
-    )
-    monkeypatch.setattr(
-        weekly,
-        "leaderboard",
-        lambda **kwargs: {
+    monkeypatch.setattr(api, "load_task_named", lambda *, task_name: task)
+
+    def weekly_scores(*, session, task, now):
+        assert task.TASK_NAME == task_name
+        return {
             "metric_name": metric_name,
             "bigger_is_better": bigger_is_better,
             "weeks": [current, prior, missing],
             "year_spans": [(2027, 1), (2026, 2)],
             "current_week": current,
+            "pending_weeks": {current},
             "ranking_week": prior,
             "rows": [
                 {
@@ -71,13 +75,14 @@ def test_homepage_renders_configured_weekly_metric(
                     },
                 }
             ],
-        },
-    )
-    response = client.get("/")
+        }
+
+    monkeypatch.setattr(weekly, "leaderboard", weekly_scores)
+    response = client.get(f"/tasks/{task_name}")
 
     assert response.status_code == 200
-    assert f"Live {metric_name} by UTC scoring week" in response.text
-    assert f'href="/tasks/{task_name}"' in response.text
+    assert f"{metric_name} by ISO week (UTC). Italic weeks are still receiving labels." in response.text
+    assert response.text.index("Weekly leaderboard") < response.text.index("Live leaderboard")
     direction = "descending" if bigger_is_better else "ascending"
     assert f'aria-sort="{direction}"' in response.text
     assert response.text.count('<th scope="colgroup" colspan="1">2027</th>') == 1
@@ -111,7 +116,8 @@ def test_task_dashboard_loads_refresh_behavior_and_configured_metrics(*, client:
     assert response.status_code == 200
     assert 'hx-trigger="every 5s"' in response.text
     assert 'src="/static/task.js"' in response.text
-    assert "Accuracy" in response.text
+    assert "No weekly Accuracy scores yet." in response.text
+    assert "No archives are available for this task." in response.text
 
 
 def test_task_dashboard_identifies_archive_downloads_by_filename(
@@ -128,6 +134,7 @@ def test_task_dashboard_identifies_archive_downloads_by_filename(
                 content_sha256="abc123def456789",
                 row_count=42,
                 byte_size=2048,
+                format_version=2,
             )
         ],
     )
@@ -135,6 +142,8 @@ def test_task_dashboard_identifies_archive_downloads_by_filename(
     response = client.get("/tasks/dummy")
 
     assert response.status_code == 200
+    assert 'href="#archives">download past data</a>' in response.text
+    assert 'href="/api/tasks/dummy/archives/abc123def456789"' in response.text
     assert "week of 2026-08-31 ·" in response.text
     assert ">dummy-2026-08-31-abc123def456.parquet</a> · 42 records · 2 KB" in response.text
     assert path not in response.text
@@ -142,7 +151,13 @@ def test_task_dashboard_identifies_archive_downloads_by_filename(
     catalog = client.get("/api/tasks/dummy/archives")
     assert catalog.status_code == 200
     assert catalog.json == [
-        {"week_start": "2026-08-31", "content_sha256": "abc123def456789", "row_count": 42, "byte_size": 2048}
+        {
+            "week_start": "2026-08-31",
+            "content_sha256": "abc123def456789",
+            "row_count": 42,
+            "byte_size": 2048,
+            "format_version": 2,
+        }
     ]
 
 

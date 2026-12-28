@@ -91,11 +91,14 @@ class BenchmarkEvent(Base):
         UniqueConstraint("task_name", "sequence"),
         Index("benchmark_events_inserted_idx", "task_name", "inserted_at"),
         Index("benchmark_events_time_idx", "task_name", "event_time"),
+        Index("benchmark_events_archive_week_idx", "task_name", "archive_week"),
     )
 
     task_name: Mapped[str] = mapped_column(String, primary_key=True)
     event_id: Mapped[str] = mapped_column(String, primary_key=True)
     sequence: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    replay_order: Mapped[int | None] = mapped_column(BigInteger)
+    archive_week: Mapped[date | None] = mapped_column(Date)
     event_time: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     event: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE)
     inserted_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=func.now())
@@ -137,6 +140,8 @@ class ReadyLabel(Base):
     task_name: Mapped[str] = mapped_column(String, primary_key=True)
     event_id: Mapped[str] = mapped_column(String, primary_key=True)
     sequence: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True)
+    replay_order: Mapped[int | None] = mapped_column(BigInteger)
+    ready_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     has_target: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
 
 
@@ -220,18 +225,23 @@ class MetricState(Base):
 
 
 class WeeklyModelScore(Base):
-    """Live metric state for one scoring week and model registration."""
+    """A completed score from the submitted model and two archived cohorts."""
 
     __tablename__ = "benchmark_weekly_scores"
 
     task_name: Mapped[str] = mapped_column(String, primary_key=True)
-    metric_name: Mapped[str] = mapped_column(String, primary_key=True)
     week_start: Mapped[date] = mapped_column(Date, primary_key=True)
     model_id: Mapped[str] = mapped_column(String, primary_key=True)
     model_created_at: Mapped[datetime] = mapped_column(UTCDateTime(), primary_key=True)
-    state: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
-    observations: Mapped[int] = mapped_column(BigInteger, nullable=False)
-    value: Mapped[float | None]
+    artifact_id: Mapped[str] = mapped_column(String, nullable=False)
+    archive_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    warmup_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    metrics: Mapped[dict[str, float | None]] = mapped_column(JSON_TYPE, nullable=False)
+    predictions: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    targets: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    scored: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    unavailable_predictions: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text)
 
 
 class ModelRegistration(Base):
@@ -290,6 +300,15 @@ class ModelSnapshot(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=func.now())
 
 
+class ArchiveWeekSeal(Base):
+    """Prevent new observations from entering a cohort while it is published."""
+
+    __tablename__ = "archive_week_seals"
+
+    task_name: Mapped[str] = mapped_column(String, primary_key=True)
+    week_start: Mapped[date] = mapped_column(Date, primary_key=True)
+
+
 class ArchiveManifest(Base):
     """Index entry for an immutable Parquet archive stored outside SQLite."""
 
@@ -303,6 +322,7 @@ class ArchiveManifest(Base):
     row_count: Mapped[int] = mapped_column(Integer, nullable=False)
     label_count: Mapped[int | None] = mapped_column(Integer)
     byte_size: Mapped[int | None] = mapped_column(BigInteger)
+    format_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=func.now())
 
 

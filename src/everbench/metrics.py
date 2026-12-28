@@ -5,8 +5,11 @@ from __future__ import annotations
 import hashlib
 import math
 import pickle
+from array import array
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from itertools import groupby
+from operator import itemgetter
 from typing import Any
 
 PROBLEM_TYPES = frozenset(
@@ -18,6 +21,42 @@ PROBLEM_TYPES = frozenset(
         "anomaly_detection",
     }
 )
+
+
+class ExactROCAUC:
+    """Compute ROC AUC for a completed replay, giving half credit to tied scores."""
+
+    requires_labels = False
+
+    def __init__(self, *, pos_val: bool = True) -> None:
+        self.pos_val = pos_val
+        self.scores = array("d")
+        self.targets = bytearray()
+
+    def update(self, y_true: Any, y_pred: float | dict) -> None:  # noqa: PLR0917 - River metric interface.
+        score = y_pred.get(self.pos_val, 0.0) if isinstance(y_pred, dict) else y_pred
+        if not math.isfinite(score):
+            raise ValueError("ROC AUC requires finite scores")
+        self.scores.append(score)
+        self.targets.append(y_true == self.pos_val)
+
+    def get(self) -> float:
+        positives = sum(self.targets)
+        negatives = len(self.targets) - positives
+        if not positives or not negatives:
+            return math.nan
+
+        previous_negatives = 0
+        twice_concordant = 0
+        ranked = sorted(zip(self.scores, self.targets, strict=True))
+        for _, ties in groupby(ranked, key=itemgetter(0)):
+            tied_positives = tied_negatives = 0
+            for _, target in ties:
+                tied_positives += target
+                tied_negatives += 1 - target
+            twice_concordant += tied_positives * (2 * previous_negatives + tied_negatives)
+            previous_negatives += tied_negatives
+        return twice_concordant / (2 * positives * negatives)
 
 
 def _metric_name(*, metric: Any) -> str:

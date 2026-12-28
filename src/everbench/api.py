@@ -289,20 +289,11 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
 
     @app.get("/")
     def dashboard() -> str:
-        session = _session()
-        tasks = reporting.task_names(session=session)
-        now = datetime.now(UTC)
+        task_names = reporting.task_names(session=_session())
         definitions = (load_task(path=path) for path in task_paths(directory="tasks"))
-        boards = {
-            task.TASK_NAME: {
-                "title": task.display_name,
-                **weekly.leaderboard(session=session, task=task, now=now),
-            }
-            for task in definitions
-            if task.TASK_NAME in tasks
-        }
-        remaining = [task_name for task_name in tasks if task_name not in boards]
-        return render_template("tasks.html", tasks=remaining, weekly_boards=boards)
+        titles = {task.TASK_NAME: task.display_name for task in definitions}
+        tasks = [(name, titles.get(name, name)) for name in task_names]
+        return render_template("tasks.html", tasks=tasks)
 
     @app.get("/api")
     def api_documentation() -> str:
@@ -311,7 +302,7 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
     @app.get("/tasks/<task_name>")
     def task_dashboard(*, task_name: str) -> str:
         task = task_or_404(task_name=task_name)
-        snapshot = task_snapshot(session=_session(), task=task)
+        session = _session()
         return render_template(
             "task.html",
             task_name=task_name,
@@ -319,8 +310,9 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
             task_type=task.PROBLEM_TYPE,
             task_source_url=task_source_url(task=task),
             task_description=task.DESCRIPTION_HTML,
-            archives=archive_store.task_archives(session=_session(), task_name=task_name),
-            **snapshot,
+            weekly_scores=weekly.leaderboard(session=session, task=task, now=datetime.now(UTC)),
+            archives=archive_store.task_archives(session=session, task_name=task_name),
+            **task_snapshot(session=session, task=task),
         )
 
     @app.get("/tasks/<task_name>/panel")
@@ -350,6 +342,7 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
                     "content_sha256": manifest.content_sha256,
                     "row_count": manifest.row_count,
                     "byte_size": manifest.byte_size,
+                    "format_version": manifest.format_version,
                 }
                 for manifest in archive_store.task_archives(session=_session(), task_name=task_name)
             ]
@@ -442,6 +435,10 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
         examples = validation_examples(session=session, task_name=task_name)
         try:
             candidate = PickledModel(model_id="validation", model=artifacts.loads(payload=payload, signature=signature))
+            replayable = metadata.get("replayable", True)
+            if not isinstance(replayable, bool):
+                raise ValueError("replayable must be a boolean")
+            replayable = replayable and getattr(candidate.model, "replayable", True) is not False
             example_count = validate_model(task=task, candidate=candidate, examples=examples)
             class_name = type(candidate.model).__name__
         except Exception as error:
@@ -451,6 +448,7 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
                 **metadata,
                 "class_definition": class_definition,
                 "class_name": class_name,
+                "replayable": replayable,
             }
             artifact_record = model_store.store_artifact(
                 session=session, payload=payload, signature=signature, metadata=metadata
@@ -501,6 +499,7 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
         task = task_or_404(task_name=task_name)
         uploaded = request.files.get("model")
         archive_sha256 = request.form.get("archive_sha256")
+        warmup_sha256 = request.form.get("warmup_archive_sha256")
         if uploaded is None:
             return jsonify(error="multipart form field 'model' is required"), 400
         if not isinstance(archive_sha256, str) or not archive_sha256:
@@ -519,23 +518,42 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
         manifest = archive_store.task_archive(session=session, task_name=task_name, content_sha256=archive_sha256)
         if manifest is None:
             return jsonify(error="archive not found"), 404
+        warmup_manifest = None
+        if warmup_sha256 is not None:
+            warmup_manifest = archive_store.task_archive(
+                session=session, task_name=task_name, content_sha256=warmup_sha256
+            )
+            if warmup_manifest is None:
+                return jsonify(error="warm-up archive not found"), 404
+            if warmup_manifest.event_date != manifest.event_date - timedelta(weeks=1):
+                return jsonify(error="warm-up archive must be the immediately preceding UTC week"), 400
+            if min(manifest.format_version, warmup_manifest.format_version) < 2:
+                return jsonify(error="warm-up requires archives with recorded availability order"), 400
+        manifests = [manifest] if warmup_manifest is None else [manifest, warmup_manifest]
         try:
-            archive_bytes_count = (
-                manifest.byte_size if manifest.byte_size is not None else archive.archive_size(location=manifest.path)
+            archive_bytes_count = sum(
+                entry.byte_size if entry.byte_size is not None else archive.archive_size(location=entry.path)
+                for entry in manifests
             )
         except OSError:
             return jsonify(error="archive is unavailable"), 404
-        if manifest.row_count > runtime_config.max_backtest_rows:
+        if sum(entry.row_count for entry in manifests) > runtime_config.max_backtest_rows:
             return jsonify(error=f"archive exceeds the {runtime_config.max_backtest_rows:,}-row backtest limit"), 413
         if archive_bytes_count > runtime_config.max_backtest_bytes:
             return jsonify(error=f"archive exceeds the {runtime_config.max_backtest_bytes:,}-byte backtest limit"), 413
         data = archive_bytes(manifest=manifest)
+        warmup_data = archive_bytes(manifest=warmup_manifest) if warmup_manifest is not None else None
         try:
             result = archive.replay_archive(
-                task=task, uploaded_model=artifacts.loads(payload=payload, signature=signature), path=data
+                task=task,
+                uploaded_model=artifacts.loads(payload=payload, signature=signature),
+                path=data,
+                warmup_path=warmup_data,
             )
         except Exception as error:
             return jsonify(error=f"backtest failed: {error}"), 422
+        if warmup_sha256 is not None:
+            result["warmup_archive_sha256"] = warmup_sha256
         return jsonify(archive_sha256=manifest.content_sha256, **result)
 
     return app

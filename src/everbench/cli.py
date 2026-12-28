@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 
 import click
@@ -65,6 +66,17 @@ def archive_once_command(*, task_file: str) -> None:
     from everbench.archive import archive_once
 
     click.echo(archive_once(sessions=make_session_factory(), task=load_task(path=task_file)))
+
+
+@main.command("score-week-once")
+@click.argument("task_file", type=click.Path(exists=True, dir_okay=False, path_type=str))
+def score_week_once_command(*, task_file: str) -> None:
+    """Finalize one model's weekly score from the submitted artifact and two archives."""
+    from everbench.weekly_replay import score_next_week
+
+    click.echo(
+        int(score_next_week(sessions=make_session_factory(), task=load_task(path=task_file), now=datetime.now(UTC)))
+    )
 
 
 @main.command("worker-all")

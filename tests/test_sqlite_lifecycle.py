@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -8,17 +9,18 @@ from types import SimpleNamespace
 from typing import Any, cast
 from uuid import uuid4
 
+import pyarrow.parquet as pq
 import pytest
 from river import metrics
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from everbench import archive, archive_store, artifacts, event_store, model_store, reporting, weekly
+from everbench import archive, archive_store, artifacts, event_store, model_store, reporting, weekly, weekly_replay
 from everbench.config import CONFIG
 from everbench.db import make_session_factory
 from everbench.learner import learn_once
 from everbench.models import PredictionUnavailable
-from everbench.records import Observation, ReadyObservation
+from everbench.records import Observation, utc_week_start
 from everbench.schema import (
     ArchiveManifest,
     Base,
@@ -80,7 +82,7 @@ def signing_key(*, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EVERBENCH_MODEL_SIGNING_KEY", "sqlite-test-signing-key")
 
 
-def test_archive_removes_predictions_before_events(
+def test_archive_keeps_predictions_before_purging_live_rows(
     *, sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     task_name = f"archive-test-{uuid4()}"
@@ -94,7 +96,7 @@ def test_archive_removes_predictions_before_events(
             events=[
                 Observation(
                     event_id=event_id,
-                    timestamp=(datetime.now(UTC) - timedelta(days=2)).timestamp(),
+                    timestamp=(inserted_at - timedelta(seconds=1)).timestamp(),
                     payload={"value": 1.0},
                 )
             ],
@@ -116,15 +118,43 @@ def test_archive_removes_predictions_before_events(
             session=session, task_name=task_name, model_id="retired", owner="test", artifact_id=artifact.artifact_id
         )
         registration.active = False
+        skipped, _ = model_store.register_model(
+            session=session, task_name=task_name, model_id="missing", owner="test", artifact_id=artifact.artifact_id
+        )
+        skipped.active = False
+        scalar, _ = model_store.register_model(
+            session=session, task_name=task_name, model_id="scalar", owner="test", artifact_id=artifact.artifact_id
+        )
+        scalar.active = False
         session.flush()
-        session.add(
-            ModelEventState(
-                task_name=task_name,
-                event_id=event_id,
-                model_id="retired",
-                prediction=0.5,
-                prediction_status="predicted",
-            )
+        artifact_id = artifact.artifact_id
+        model_created_at = registration.created_at.isoformat()
+        scalar_prediction = 0.12345678901234568
+        session.add_all(
+            [
+                ModelEventState(
+                    task_name=task_name,
+                    event_id=event_id,
+                    model_id="retired",
+                    prediction={"positive": 0.75, "negative": 0.25},
+                    prediction_status="predicted",
+                    predicted_at=inserted_at,
+                ),
+                ModelEventState(
+                    task_name=task_name,
+                    event_id=event_id,
+                    model_id="missing",
+                    prediction_status="skipped",
+                    prediction_reason="unavailable",
+                ),
+                ModelEventState(
+                    task_name=task_name,
+                    event_id=event_id,
+                    model_id="scalar",
+                    prediction=scalar_prediction,
+                    prediction_status="predicted",
+                ),
+            ]
         )
 
     monkeypatch.setattr(
@@ -156,6 +186,21 @@ def test_archive_removes_predictions_before_events(
         manifests = list(session.scalars(select(ArchiveManifest).where(ArchiveManifest.task_name == task_name)))
         assert len(manifests) == 1
         assert manifests[0].row_count == 1
+        (row,) = pq.read_table(manifests[0].path, columns=["predictions"]).to_pylist()
+        missing, predicted, scalar = row["predictions"]
+        assert missing["model_id"] == "missing"
+        assert missing["status"] == "skipped"
+        assert missing["prediction_json"] is None
+        assert json.loads(predicted.pop("prediction_json")) == {"positive": 0.75, "negative": 0.25}
+        assert predicted == {
+            "artifact_id": artifact_id,
+            "model_created_at": model_created_at,
+            "model_id": "retired",
+            "predicted_at": inserted_at.isoformat(),
+            "status": "predicted",
+        }
+        assert scalar["model_id"] == "scalar"
+        assert json.loads(scalar["prediction_json"]) == scalar_prediction
         assert (
             archive_store.archive_for_week(session=session, task_name=task_name, event_date=manifests[0].event_date)
             == manifests[0]
@@ -417,76 +462,72 @@ def test_prediction_unavailable_skips_only_one_event(*, sessions: sessionmaker[S
         results = learn_once(session=session, task=task)
         assert results[0].evaluated == 1
         score = session.scalar(select(WeeklyModelScore).where(WeeklyModelScore.task_name == task_name))
-        assert score is not None
-        assert (score.metric_name, score.observations, score.value) == ("Accuracy", 1, 1.0)
+        assert score is None
 
 
-def test_weekly_rocauc_uses_scoring_week_and_survives_model_removal(
-    *, sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch
+def test_weekly_replay_scores_only_the_source_week_and_survives_model_removal(
+    *, sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from everbench import learner
-
     task = replace(load_task(path="tasks/enwiki_revert_risk/task.py"), TASK_NAME=f"weekly-rocauc-{uuid4()}")
-    sunday = datetime(2025, 12, 28, 23, 59, tzinfo=UTC)
-    monday = sunday + timedelta(minutes=1)
-    clock = SimpleNamespace(now=lambda tz: sunday)
-    monkeypatch.setattr(learner, "datetime", clock)
+    now = datetime.now(UTC)
+    scored_week = utc_week_start(timestamp=now - timedelta(weeks=2))
+    start = datetime.combine(scored_week, datetime.min.time(), tzinfo=UTC)
+    sunday = start + timedelta(days=6, hours=23, minutes=59)
+    monday = start + timedelta(weeks=1)
+    events = [
+        Observation(event_id="warmup", timestamp=(start - timedelta(minutes=1)).timestamp(), payload={}),
+        Observation(event_id="positive", timestamp=sunday.timestamp(), payload={}),
+        Observation(event_id="negative", timestamp=sunday.timestamp(), payload={}),
+        Observation(event_id="unknown", timestamp=sunday.timestamp(), payload={}),
+    ]
     with sessions.begin() as session:
+        event_store.add_events(session=session, task_name=task.TASK_NAME, events=events)
+        for event_id in ("positive", "negative", "unknown"):
+            event = session.get(BenchmarkEvent, (task.TASK_NAME, event_id))
+            assert event is not None
+            event.inserted_at = monday + timedelta(seconds=5)
+        event_store.add_labels(
+            session=session,
+            task_name=task.TASK_NAME,
+            labels=[
+                event_store.LabelInput(event_id=identifier, y=target, reason="test")
+                for identifier, target in (("warmup", 0), ("positive", 1), ("negative", 0), ("unknown", None))
+            ],
+        )
         payload = artifacts.dumps(model=WorkingModel())
         artifact = model_store.store_artifact(
             session=session, payload=payload, signature=artifacts.sign(payload=payload), metadata={}
         )
-        model_store.register_model(
+        registration, _ = model_store.register_model(
             session=session, task_name=task.TASK_NAME, model_id="weekly", owner="test", artifact_id=artifact.artifact_id
         )
-        observed_at = sunday - timedelta(hours=12)
-        event_ids = ("positive", "negative", "unknown", "late")
-        event_store.add_events(
-            session=session,
-            task_name=task.TASK_NAME,
-            events=[
-                Observation(event_id=event_id, timestamp=observed_at.timestamp(), payload={}) for event_id in event_ids
-            ],
-        )
-        for event_id in event_ids:
-            event = session.get(BenchmarkEvent, (task.TASK_NAME, event_id))
-            assert event is not None
-            event.inserted_at = observed_at
-        learn_once(session=session, task=task)
-        event_store.add_labels(
-            session=session,
-            task_name=task.TASK_NAME,
-            labels=[
-                event_store.LabelInput(event_id="positive", y=1, reason="test", available_at=sunday),
-                event_store.LabelInput(event_id="negative", y=0, reason="test", available_at=sunday),
-            ],
-        )
-        learn_once(session=session, task=task)
-
-    clock.now = lambda tz: monday
-    with sessions.begin() as session:
-        event_store.add_labels(
-            session=session,
-            task_name=task.TASK_NAME,
-            labels=[
-                event_store.LabelInput(event_id="late", y=1, reason="test", available_at=sunday),
-                event_store.LabelInput(event_id="unknown", y=None, reason="test", available_at=sunday),
-            ],
-        )
-        learn_once(session=session, task=task)
-        learn_once(session=session, task=task)
-        late = session.get(ModelEventState, (task.TASK_NAME, "late", "weekly"))
-        assert late is not None and late.evaluated_at == monday
-        assert model_store.delete_model(session=session, task_name=task.TASK_NAME, model_id="weekly")
+        registration.created_at = start - timedelta(days=1)
 
     with sessions() as session:
-        view = weekly.leaderboard(session=session, task=task, now=monday)
-        assert view["year_spans"] == [(2026, 1), (2025, 7)]
-        assert len(view["rows"]) == 1
-        assert view["rows"][0]["scores"] == {
-            (monday - timedelta(days=7)).date(): {"value": 0.5, "observations": 2},
-            monday.date(): {"value": None, "observations": 1},
-        }
+        assert scored_week in weekly.leaderboard(session=session, task=task, now=monday)["pending_weeks"]
+        assert (
+            scored_week
+            not in weekly.leaderboard(session=session, task=task, now=monday + timedelta(days=2, minutes=2))[
+                "pending_weeks"
+            ]
+        )
+
+    monkeypatch.setattr(archive, "CONFIG", replace(CONFIG, archive_root=tmp_path, s3_bucket_name=None))
+    assert archive.archive_once(sessions=sessions, task=task) == 1
+    assert archive.archive_once(sessions=sessions, task=task) == 3
+    assert weekly_replay.score_next_week(sessions=sessions, task=task, now=now)
+    assert not weekly_replay.score_next_week(sessions=sessions, task=task, now=now)
+
+    with sessions.begin() as session:
+        score = session.scalar(select(WeeklyModelScore).where(WeeklyModelScore.task_name == task.TASK_NAME))
+        assert score is not None
+        assert score.week_start == scored_week
+        assert (score.predictions, score.targets, score.scored) == (3, 2, 2)
+        assert score.metrics["ROCAUC"] == 0.5
+        assert model_store.delete_model(session=session, task_name=task.TASK_NAME, model_id="weekly")
+        view = weekly.leaderboard(session=session, task=task, now=now)
+        assert view["ranking_week"] == scored_week
+        assert view["rows"][0]["scores"] == {scored_week: {"value": 0.5, "observations": 2}}
 
 
 def test_weekly_leaderboard_ranks_the_configured_metric(*, sessions: sessionmaker[Session]) -> None:
@@ -497,40 +538,31 @@ def test_weekly_leaderboard_ranks_the_configured_metric(*, sessions: sessionmake
         WEEKLY_LEADERBOARD_METRIC="LogLoss",
     )
     now = datetime.now(UTC)
+    scored_week = utc_week_start(timestamp=now - timedelta(weeks=2))
     with sessions.begin() as session:
-        for model_id, prediction in [("a-higher-loss", 0.9), ("b-lower-loss", 0.1)]:
-            registration, _ = model_store.register_model(
-                session=session, task_name=task.TASK_NAME, model_id=model_id, owner="test", artifact_id="fixture"
+        for model_id, loss in (("a-higher-loss", 2.3), ("b-lower-loss", 0.1)):
+            session.add(
+                WeeklyModelScore(
+                    task_name=task.TASK_NAME,
+                    week_start=scored_week,
+                    model_id=model_id,
+                    model_created_at=now,
+                    artifact_id="fixture",
+                    archive_sha256="scored",
+                    warmup_sha256="warmup",
+                    metrics={"LogLoss": loss},
+                    predictions=1,
+                    targets=1,
+                    scored=1,
+                    unavailable_predictions=0,
+                )
             )
-            session.flush()
-            weekly.record_scores(
-                session=session,
-                task=task,
-                registration=registration,
-                scored_at=now,
-                observations=[
-                    ReadyObservation(
-                        sequence=1,
-                        event_id="retained",
-                        event_sequence=1,
-                        available_at=now,
-                        target=0,
-                        prediction=prediction,
-                        prediction_status="predicted",
-                        evaluated=False,
-                        trained=False,
-                    )
-                ],
-            )
+        session.flush()
         view = weekly.leaderboard(session=session, task=task, now=now)
         assert view["metric_name"] == "LogLoss"
         assert not view["bigger_is_better"]
         assert [row["model_id"] for row in view["rows"]] == ["b-lower-loss", "a-higher-loss"]
-        assert view["rows"][0]["scores"][view["current_week"]]["value"] < 0.2
-        names = session.scalars(
-            select(WeeklyModelScore.metric_name).where(WeeklyModelScore.task_name == task.TASK_NAME).distinct()
-        )
-        assert list(names) == ["LogLoss"]
+        assert view["rows"][0]["scores"][scored_week]["value"] == 0.1
 
 
 def test_learner_does_not_hold_writer_lock_during_prediction(

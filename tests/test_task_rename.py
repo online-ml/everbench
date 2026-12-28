@@ -42,13 +42,17 @@ def test_task_rename_preserves_linked_rows(*, tmp_path: Path, monkeypatch: pytes
         session.add(
             WeeklyModelScore(
                 task_name=old,
-                metric_name="ROCAUC",
                 week_start=date(2026, 12, 21),
                 model_id=model.model_id,
                 model_created_at=model.created_at,
-                state=b"fixture",
-                observations=50,
-                value=0.8,
+                artifact_id="fixture",
+                archive_sha256="b" * 64,
+                warmup_sha256="a" * 64,
+                metrics={"ROCAUC": 0.8},
+                predictions=50,
+                targets=50,
+                scored=50,
+                unavailable_predictions=0,
             )
         )
         archive_store.record_archive(
@@ -64,7 +68,7 @@ def test_task_rename_preserves_linked_rows(*, tmp_path: Path, monkeypatch: pytes
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     config.set_main_option("path_separator", "os")
     command.stamp(config, "0024_weekly_rocauc")
-    command.upgrade(config, "head")
+    command.upgrade(config, "0025_rename_enwiki_task")
 
     with sessions() as session:
         assert reporting.task_names(session=session) == ["dummy", new]
@@ -74,7 +78,7 @@ def test_task_rename_preserves_linked_rows(*, tmp_path: Path, monkeypatch: pytes
         cursor = session.get(StreamCursor, (new, "events"))
         assert cursor is not None and cursor.event_id == "cursor"
         score = session.scalar(select(WeeklyModelScore).where(WeeklyModelScore.task_name == new))
-        assert score is not None and score.value == 0.8 and score.observations == 50
+        assert score is not None and score.metrics["ROCAUC"] == 0.8 and score.scored == 50
         (manifest,) = archive_store.task_archives(session=session, task_name=new)
         assert manifest.path == "/data/archives/task=wiki-liftwing/old.parquet"
         assert not session.execute(text("PRAGMA foreign_key_check")).first()

@@ -6,21 +6,24 @@ import hashlib
 import io
 import json
 import os
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from functools import lru_cache, partial
+from heapq import merge
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
+from river.metrics import ROCAUC
 from sqlalchemy.orm import Session, sessionmaker
 
-from everbench import archive_store
+from everbench import archive_store, event_store
 from everbench.config import CONFIG
-from everbench.metrics import MetricTracker
+from everbench.metrics import ExactROCAUC, MetricTracker
 from everbench.models import PickledModel, metric_inputs_for, prediction_for
 from everbench.records import LabelledExample
-from everbench.replay import read_examples, replay
+from everbench.replay import ArchiveExample, read_examples, replay
 from everbench.tasks import TaskDefinition
 
 
@@ -54,8 +57,9 @@ def _s3_client():
 
 def _publish(*, task_name: str, week_start: str, content_sha256: str, payload: bytes) -> tuple[str, int]:
     """Publish immutable archive bytes to R2, or a local development directory."""
+    filename = f"events-{content_sha256}.parquet"
     if CONFIG.s3_bucket_name:
-        key = f"task={task_name}/week={week_start}/events-{content_sha256}.parquet"
+        key = f"task={task_name}/week={week_start}/{filename}"
         _s3_client().put_object(
             Bucket=CONFIG.s3_bucket_name, Key=key, Body=payload, ContentType="application/octet-stream"
         )
@@ -64,7 +68,7 @@ def _publish(*, task_name: str, week_start: str, content_sha256: str, payload: b
         raise RuntimeError("configure S3_BUCKET_NAME or EVERBENCH_ARCHIVE_ROOT for durable archives")
     directory = CONFIG.archive_root / f"task={task_name}" / f"week={week_start}"
     directory.mkdir(parents=True, exist_ok=True)
-    output = directory / f"events-{content_sha256}.parquet"
+    output = directory / filename
     if not output.exists():
         temporary = output.with_suffix(".parquet.tmp")
         temporary.write_bytes(payload)
@@ -114,18 +118,66 @@ def archive_size(*, location: str) -> int:
     return Path(location).stat().st_size
 
 
-def replay_archive(*, task: TaskDefinition, uploaded_model: Any, path: Path | bytes) -> dict[str, Any]:
+def _observation_order(*, observation: ArchiveExample) -> int:
+    if observation.observation_order is None:
+        raise ValueError("warm-up requires archives with recorded availability order")
+    return observation.observation_order
+
+
+def _score_cohorts(
+    *, observations: Iterable[ArchiveExample], week_start: date, include_warmup: bool
+) -> Iterator[ArchiveExample]:
+    week_end = week_start + timedelta(days=7)
+    first_week = week_start - timedelta(days=7) if include_warmup else week_start
+    for observation in observations:
+        if observation.origin_at is None:
+            raise ValueError("weekly scoring requires the observation's source timestamp")
+        day = observation.origin_at.astimezone(UTC).date()
+        if first_week <= day < week_end:
+            score = day >= week_start
+            yield observation if score == observation.score else replace(observation, score=score)
+
+
+def replay_archive(
+    *, task: TaskDefinition, uploaded_model: Any, path: Path | bytes, warmup_path: Path | bytes | None = None
+) -> dict[str, Any]:
     """Backtest an uploaded model against an archive.
 
-    An event creates a prediction at ``event_available_at``. Its label only
-    affects metrics and learning at ``label_available_at``. This preserves the
-    delayed-feedback semantics of the live benchmark rather than treating each
-    archived row as an immediately labelled example.
+    Ordered archives replay receipt and resolution in their recorded order.
+    Warm-up observations contribute to learning and the scored archive supplies
+    the metric population. Legacy archives replay using their timestamps.
     """
     model = PickledModel(model_id="backtest", model=uploaded_model)
     tracker = MetricTracker.fresh(problem_type=task.PROBLEM_TYPE, prototypes=task.METRICS)
+    remaining = read_examples(path=path)
+    first = next(remaining, None)
+    observations = chain(() if first is None else (first,), remaining)
+    ordered = first is not None and first.observation_order is not None
+    week_start = first.archive_week if first is not None else None
+    if warmup_path is not None:
+        if not ordered:
+            raise ValueError("warm-up requires archives with recorded availability order")
+        warmup = read_examples(path=warmup_path, score=False)
+        warmup_first = next(warmup, None)
+        if week_start is not None and (
+            warmup_first is None or warmup_first.archive_week != week_start - timedelta(weeks=1)
+        ):
+            raise ValueError("warm-up archive must be the immediately preceding UTC week")
+        observations = merge(
+            chain(() if warmup_first is None else (warmup_first,), warmup),
+            observations,
+            key=lambda observation: _observation_order(observation=observation),
+        )
+    if week_start is not None:
+        observations = _score_cohorts(
+            observations=observations, week_start=week_start, include_warmup=warmup_path is not None
+        )
+    if ordered:
+        for name, metric in tracker.metrics.items():
+            if isinstance(metric, ROCAUC):
+                tracker.metrics[name] = ExactROCAUC(pos_val=metric.pos_val)
     result = replay(
-        observations=read_examples(path=path),
+        observations=observations,
         predict=partial(prediction_for, task=task, model=model),
         score=lambda *, target, prediction: tracker.update(
             y_true=target,
@@ -134,7 +186,7 @@ def replay_archive(*, task: TaskDefinition, uploaded_model: Any, path: Path | by
         ),
         learn=model.learn_one if model.supports_learning else None,
     )
-    return {
+    report = {
         "predictions": result.predictions,
         "labels": tracker.observations,
         "metrics": tracker.values(),
@@ -144,11 +196,18 @@ def replay_archive(*, task: TaskDefinition, uploaded_model: Any, path: Path | by
             "total": result.predict_seconds + result.learn_seconds,
         },
     }
+    if ordered:
+        report.update(
+            targets=result.targets,
+            warmup_predictions=result.warmup_predictions,
+            unavailable_predictions=result.unavailable_predictions,
+        )
+    return report
 
 
-def _record(*, row: dict) -> dict:
+def _record(*, row: dict, format_version: int) -> dict:
     """Use JSON strings for task-varying raw event payloads while keeping tabular columns."""
-    return {
+    record = {
         "event_id": row["event_id"],
         # ``event_sequence`` makes same-timestamp replay deterministic. It is
         # the durable ordering assigned when Everbench accepted the event.
@@ -158,7 +217,17 @@ def _record(*, row: dict) -> dict:
         "label": row["y"],
         "label_reason": row["reason"],
         "label_available_at": row["available_at"].isoformat(),
+        "predictions": row["predictions"],
     }
+    if format_version == 2:
+        record.update(
+            observation_order=row["observation_order"],
+            resolution_order=row["resolution_order"],
+            event_origin_at=row["event_time"].isoformat(),
+            label_source_at=record["label_available_at"],
+            label_available_at=row["ready_at"].isoformat(),
+        )
+    return record
 
 
 def _publish_records(*, task_name: str, week_start: date, records: list[dict]) -> PublishedArchive:
@@ -166,9 +235,28 @@ def _publish_records(*, task_name: str, week_start: date, records: list[dict]) -
     import pyarrow.parquet as pq
 
     identity = {"task_name": task_name, "records": records}
+    table = pa.Table.from_pylist(records)
+    # Empty lists and skipped predictions must have the same schema as scores.
+    prediction_type = pa.list_(
+        pa.struct(
+            [
+                ("artifact_id", pa.string()),
+                ("model_created_at", pa.string()),
+                ("model_id", pa.string()),
+                ("predicted_at", pa.string()),
+                ("prediction_json", pa.string()),
+                ("status", pa.string()),
+            ]
+        )
+    )
+    index = table.schema.get_field_index("predictions")
+    table = table.set_column(index, "predictions", table.column(index).cast(prediction_type))
+    if "observation_order" in table.column_names:
+        identity["week_start"] = week_start.isoformat()
+        table = table.replace_schema_metadata({b"everbench.week_start": week_start.isoformat().encode()})
     content_sha256 = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     buffer = io.BytesIO()
-    pq.write_table(pa.Table.from_pylist(records), buffer, compression="zstd")
+    pq.write_table(table, buffer, compression="zstd")
     location, byte_size = _publish(
         task_name=task_name, week_start=week_start.isoformat(), content_sha256=content_sha256, payload=buffer.getvalue()
     )
@@ -182,14 +270,14 @@ def archive_week_closed(*, week_start: date, cutoff: datetime) -> bool:
 
 
 def archive_cutoff(*, task: TaskDefinition, now: datetime, minimum_days: int) -> datetime:
-    """Wait for delayed labels and one extra day after a UTC week closes."""
+    """Wait for delayed labels and the configured minimum archive age."""
     label_delay = timedelta(seconds=task.label_policy.close_after_seconds if task.label_policy else 0)
-    retention = max(label_delay + timedelta(days=1), timedelta(days=minimum_days))
+    retention = max(label_delay, timedelta(days=minimum_days))
     return now - retention
 
 
 def archive_once(*, sessions: sessionmaker[Session], task: TaskDefinition) -> int:
-    """Archive one complete availability week into one Parquet file.
+    """Archive one complete observation week into one Parquet file.
 
     Files have a deterministic content-hash name. A crash after file creation
     and before committing the manifest can therefore be safely retried without
@@ -204,12 +292,23 @@ def archive_once(*, sessions: sessionmaker[Session], task: TaskDefinition) -> in
             return 0
         if not archive_week_closed(week_start=week_start, cutoff=cutoff):
             return 0
+    with sessions.begin() as session:
+        event_store.lock_task_ingest(session=session, task_name=task.TASK_NAME)
         if not archive_store.archive_week_ready(session=session, task_name=task.TASK_NAME, week_start=week_start):
             return 0
+        archive_store.seal_week(session=session, task_name=task.TASK_NAME, week_start=week_start)
+    with sessions() as session:
         rows = archive_store.archive_rows(session=session, task_name=task.TASK_NAME, week_start=week_start)
     if not rows:
         return 0
-    records = [_record(row=row) for row in rows]
+    has_replay_order = all(
+        row["observation_order"] is not None and row["resolution_order"] is not None and row["ready_at"] is not None
+        for row in rows
+    )
+    format_version = 2 if has_replay_order else 1
+    if has_replay_order:
+        rows.sort(key=lambda row: row["observation_order"])
+    records = [_record(row=row, format_version=format_version) for row in rows]
     published = _publish_records(task_name=task.TASK_NAME, week_start=week_start, records=records)
     event_ids = [record["event_id"] for record in records]
     with sessions.begin() as session:
@@ -222,6 +321,7 @@ def archive_once(*, sessions: sessionmaker[Session], task: TaskDefinition) -> in
             row_count=published.row_count,
             byte_size=published.byte_size,
             label_count=sum(row["y"] is not None for row in rows),
+            format_version=format_version,
         )
         if not inserted:
             existing = archive_store.archive_for_week(session=session, task_name=task.TASK_NAME, event_date=week_start)
@@ -231,7 +331,7 @@ def archive_once(*, sessions: sessionmaker[Session], task: TaskDefinition) -> in
         # file was atomically published. A failed cycle leaves source rows for
         # the next periodic attempt.
         archive_store.purge_archived_events(session=session, task_name=task.TASK_NAME, event_ids=event_ids)
-    return len(records)
+    return published.row_count
 
 
 def latest_labelled_examples(*, manifests: list, limit: int = 5) -> list[LabelledExample]:
