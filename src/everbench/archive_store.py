@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -109,29 +110,12 @@ def archive_week_ready(*, session: Session, task_name: str, week_start: date) ->
 def archive_rows(*, session: Session, task_name: str, week_start: date) -> list[dict[str, Any]]:
     """Load one complete observation week in deterministic replay order."""
     start, end = _week_bounds(week_start=week_start)
+    parameters = {"task_name": task_name, "start": start, "end": end, "week_start": week_start.isoformat()}
     rows = session.execute(
         text(
             f"""SELECT event.event_id, event.sequence, event.event_time, event.inserted_at, event.event,
                       event.replay_order AS observation_order, label.y, label.reason, label.available_at,
-                      ready.replay_order AS resolution_order, ready.ready_at,
-                      (
-                          SELECT json_group_array(json_object(
-                              'model_id', model_id,
-                              'model_created_at', replace(model_created_at, ' ', 'T') || '+00:00',
-                              'artifact_id', artifact_id,
-                              'predicted_at', replace(predicted_at, ' ', 'T') || '+00:00',
-                              'status', prediction_status,
-                              'prediction_json', prediction
-                          ))
-                          FROM (
-                              SELECT state.model_id, model.created_at AS model_created_at, model.artifact_id,
-                                     state.predicted_at, state.prediction_status, state.prediction
-                              FROM benchmark_model_events AS state
-                              JOIN benchmark_models AS model USING (task_name, model_id)
-                              WHERE state.task_name = event.task_name AND state.event_id = event.event_id
-                              ORDER BY state.model_id
-                          )
-                      ) AS predictions
+                      ready.replay_order AS resolution_order, ready.ready_at
                FROM benchmark_events AS event
                JOIN benchmark_labels AS label USING (task_name, event_id)
                LEFT JOIN benchmark_ready_labels AS ready USING (task_name, event_id)
@@ -155,9 +139,44 @@ def archive_rows(*, session: Session, task_name: str, week_start: date) -> list[
             ready_at=UTCDateTime(),
             predictions=JSON_TYPE,
         ),
-        {"task_name": task_name, "start": start, "end": end, "week_start": week_start.isoformat()},
+        parameters,
     ).mappings()
-    return [dict(row) for row in rows]
+    archive = {row["event_id"]: dict(row, predictions=[]) for row in rows}
+    if not archive:
+        return []
+    predictions = session.execute(
+        text(
+            f"""SELECT event.event_id, model.model_id, model.created_at AS model_created_at, model.artifact_id,
+                       state.predicted_at, state.prediction_status, state.prediction
+                FROM benchmark_events AS event
+                JOIN benchmark_model_events AS state USING (task_name, event_id)
+                JOIN benchmark_models AS model ON model.task_name = state.task_name AND model.model_id = state.model_id
+                WHERE event.task_name = :task_name AND {WEEK_MEMBERSHIP}"""
+        )
+        .bindparams(bindparam("start", type_=UTCDateTime()), bindparam("end", type_=UTCDateTime()))
+        .columns(model_created_at=UTCDateTime(), predicted_at=UTCDateTime()),
+        parameters,
+    )
+    for prediction in predictions:
+        row = archive.get(prediction.event_id)
+        if row is None:
+            continue
+        # SQLite can store numeric JSON as numbers. Serialize those directly
+        # in Python to preserve their precision. Other outputs already contain JSON text.
+        value = prediction.prediction
+        row["predictions"].append(
+            {
+                "model_id": prediction.model_id,
+                "model_created_at": prediction.model_created_at.isoformat(),
+                "artifact_id": prediction.artifact_id,
+                "predicted_at": prediction.predicted_at.isoformat(),
+                "status": prediction.prediction_status,
+                "prediction_json": json.dumps(value) if isinstance(value, int | float) else value,
+            }
+        )
+    for row in archive.values():
+        row["predictions"].sort(key=lambda result: result["model_id"])
+    return list(archive.values())
 
 
 def record_archive(

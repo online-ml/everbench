@@ -122,9 +122,14 @@ def test_archive_keeps_predictions_before_purging_live_rows(
             session=session, task_name=task_name, model_id="missing", owner="test", artifact_id=artifact.artifact_id
         )
         skipped.active = False
+        scalar, _ = model_store.register_model(
+            session=session, task_name=task_name, model_id="scalar", owner="test", artifact_id=artifact.artifact_id
+        )
+        scalar.active = False
         session.flush()
         artifact_id = artifact.artifact_id
         model_created_at = registration.created_at.isoformat()
+        scalar_prediction = 0.12345678901234568
         session.add_all(
             [
                 ModelEventState(
@@ -141,6 +146,13 @@ def test_archive_keeps_predictions_before_purging_live_rows(
                     model_id="missing",
                     prediction_status="skipped",
                     prediction_reason="unavailable",
+                ),
+                ModelEventState(
+                    task_name=task_name,
+                    event_id=event_id,
+                    model_id="scalar",
+                    prediction=scalar_prediction,
+                    prediction_status="predicted",
                 ),
             ]
         )
@@ -175,7 +187,7 @@ def test_archive_keeps_predictions_before_purging_live_rows(
         assert len(manifests) == 1
         assert manifests[0].row_count == 1
         (row,) = pq.read_table(manifests[0].path, columns=["predictions"]).to_pylist()
-        missing, predicted = row["predictions"]
+        missing, predicted, scalar = row["predictions"]
         assert missing["model_id"] == "missing"
         assert missing["status"] == "skipped"
         assert missing["prediction_json"] is None
@@ -187,6 +199,8 @@ def test_archive_keeps_predictions_before_purging_live_rows(
             "predicted_at": inserted_at.isoformat(),
             "status": "predicted",
         }
+        assert scalar["model_id"] == "scalar"
+        assert json.loads(scalar["prediction_json"]) == scalar_prediction
         assert (
             archive_store.archive_for_week(session=session, task_name=task_name, event_date=manifests[0].event_date)
             == manifests[0]
