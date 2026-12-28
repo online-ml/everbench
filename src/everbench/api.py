@@ -289,20 +289,11 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
 
     @app.get("/")
     def dashboard() -> str:
-        session = _session()
-        tasks = reporting.task_names(session=session)
-        now = datetime.now(UTC)
+        task_names = reporting.task_names(session=_session())
         definitions = (load_task(path=path) for path in task_paths(directory="tasks"))
-        boards = {
-            task.TASK_NAME: {
-                "title": task.display_name,
-                **weekly.leaderboard(session=session, task=task, now=now),
-            }
-            for task in definitions
-            if task.TASK_NAME in tasks
-        }
-        remaining = [task_name for task_name in tasks if task_name not in boards]
-        return render_template("tasks.html", tasks=remaining, weekly_boards=boards)
+        titles = {task.TASK_NAME: task.display_name for task in definitions}
+        tasks = [(name, titles.get(name, name)) for name in task_names]
+        return render_template("tasks.html", tasks=tasks)
 
     @app.get("/api")
     def api_documentation() -> str:
@@ -311,7 +302,7 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
     @app.get("/tasks/<task_name>")
     def task_dashboard(*, task_name: str) -> str:
         task = task_or_404(task_name=task_name)
-        snapshot = task_snapshot(session=_session(), task=task)
+        session = _session()
         return render_template(
             "task.html",
             task_name=task_name,
@@ -319,8 +310,9 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
             task_type=task.PROBLEM_TYPE,
             task_source_url=task_source_url(task=task),
             task_description=task.DESCRIPTION_HTML,
-            archives=archive_store.task_archives(session=_session(), task_name=task_name),
-            **snapshot,
+            weekly_scores=weekly.leaderboard(session=session, task=task, now=datetime.now(UTC)),
+            archives=archive_store.task_archives(session=session, task_name=task_name),
+            **task_snapshot(session=session, task=task),
         )
 
     @app.get("/tasks/<task_name>/panel")

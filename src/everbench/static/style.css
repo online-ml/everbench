@@ -70,6 +70,7 @@ tbody tr:nth-child(odd) { background: #f3f3f3; }
 .archive-group summary { cursor: pointer; }
 .archive-list { margin: 6px 0 0; padding-left: 32px; }
 .archive-list li { margin: 6px 0; }
+.archive-list a { overflow-wrap: anywhere; }
 .api-list { margin: 0; }
 .api-list div { margin: 10px 0; }
 .api-list dt { font-weight: 700; }
@@ -84,6 +85,7 @@ pre { overflow-x: auto; margin: 10px 0 0; padding: 10px; background: #f3f3f3; fo
 .weekly-leaderboard th[scope=col]:not(.weekly-model-heading) { text-align: right; }
 .weekly-leaderboard th[scope=colgroup] { text-align: center; border-bottom: 1px solid #dedede; }
 .weekly-leaderboard :is(.weekly-model-heading, th[scope=row]) { position: sticky; left: 0; background: #fff; }
+.weekly-leaderboard th[scope=row] { max-width: min(45vw, 19rem); white-space: normal; overflow-wrap: anywhere; }
 .weekly-leaderboard tbody tr:nth-child(odd) th { background: #f3f3f3; }
 .weekly-leaderboard td { text-align: right; font-variant-numeric: tabular-nums; }
 .weekly-leaderboard td.muted { color: #666; }
