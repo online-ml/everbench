@@ -152,18 +152,15 @@ def lock_model_registrations(*, session: Session, task_name: str) -> None:
     lock_transaction(session=session, name=f"model-registration:{task_name}")
 
 
-def replayable_registrations(*, session: Session, task_name: str) -> list[ModelRegistration]:
+def weekly_registrations(*, session: Session, task_name: str) -> list[tuple[ModelRegistration, bool]]:
+    """Return each active registration and whether its model can be replayed."""
     return list(
-        session.scalars(
-            select(ModelRegistration)
+        session.execute(
+            select(ModelRegistration, ModelArtifact.metadata_["replayable"].as_boolean().is_not(False))
             .join(ModelArtifact, ModelArtifact.artifact_id == ModelRegistration.artifact_id)
-            .where(
-                ModelRegistration.task_name == task_name,
-                ModelRegistration.active,
-                ModelArtifact.metadata_["replayable"].as_boolean().is_not(False),
-            )
+            .where(ModelRegistration.task_name == task_name, ModelRegistration.active)
             .order_by(ModelRegistration.created_at, ModelRegistration.model_id)
-        )
+        ).tuples()
     )
 
 

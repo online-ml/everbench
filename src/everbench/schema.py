@@ -225,7 +225,7 @@ class MetricState(Base):
 
 
 class WeeklyModelScore(Base):
-    """A completed score from the submitted model and two archived cohorts."""
+    """A completed score from a replay or recorded predictions."""
 
     __tablename__ = "benchmark_weekly_scores"
 
@@ -235,7 +235,7 @@ class WeeklyModelScore(Base):
     model_created_at: Mapped[datetime] = mapped_column(UTCDateTime(), primary_key=True)
     artifact_id: Mapped[str] = mapped_column(String, nullable=False)
     archive_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
-    warmup_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    warmup_sha256: Mapped[str | None] = mapped_column(String(64))
     metrics: Mapped[dict[str, float | None]] = mapped_column(JSON_TYPE, nullable=False)
     predictions: Mapped[int] = mapped_column(BigInteger, nullable=False)
     targets: Mapped[int] = mapped_column(BigInteger, nullable=False)

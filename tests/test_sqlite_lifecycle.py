@@ -527,7 +527,71 @@ def test_weekly_replay_scores_only_the_source_week_and_survives_model_removal(
         assert model_store.delete_model(session=session, task_name=task.TASK_NAME, model_id="weekly")
         view = weekly.leaderboard(session=session, task=task, now=now)
         assert view["ranking_week"] == scored_week
-        assert view["rows"][0]["scores"] == {scored_week: {"value": 0.5, "observations": 2}}
+        assert view["rows"][0]["scores"] == {
+            scored_week: {"value": 0.5, "observations": 2, "targets": 2, "complete": True}
+        }
+
+
+def test_weekly_reference_scores_recorded_predictions_with_partial_coverage(
+    *, sessions: sessionmaker[Session], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    task = replace(load_task(path="tasks/enwiki_revert_risk/task.py"), TASK_NAME=f"weekly-reference-{uuid4()}")
+    now = datetime.now(UTC)
+    week = utc_week_start(timestamp=now - timedelta(weeks=2))
+    start = datetime.combine(week, datetime.min.time(), tzinfo=UTC)
+    labels = {"positive": 1, "negative": 0, "missing": 1, "unknown": None}
+    with sessions.begin() as session:
+        event_store.add_events(
+            session=session,
+            task_name=task.TASK_NAME,
+            events=[
+                Observation(event_id=event_id, timestamp=(start + timedelta(hours=1)).timestamp(), payload={})
+                for event_id in labels
+            ],
+        )
+        payload = artifacts.dumps(model=BrokenModel())
+        artifact = model_store.store_artifact(
+            session=session, payload=payload, signature=artifacts.sign(payload=payload), metadata={"replayable": False}
+        )
+        registration, _ = model_store.register_model(
+            session=session, task_name=task.TASK_NAME, model_id="api", owner="test", artifact_id=artifact.artifact_id
+        )
+        registration.created_at = start - timedelta(days=1)
+        session.flush()
+        event_store.add_predictions(
+            session=session,
+            task_name=task.TASK_NAME,
+            model_id="api",
+            predictions={"positive": 0.51, "negative": 0.50, "unknown": 0.60},
+        )
+        event_store.add_prediction_skips(
+            session=session, task_name=task.TASK_NAME, model_id="api", event_ids=["missing"]
+        )
+        event_store.add_labels(
+            session=session,
+            task_name=task.TASK_NAME,
+            labels=[
+                event_store.LabelInput(event_id=event_id, y=target, reason="test")
+                for event_id, target in labels.items()
+            ],
+        )
+
+    monkeypatch.setattr(archive, "CONFIG", replace(CONFIG, archive_root=tmp_path, s3_bucket_name=None))
+    assert archive.archive_once(sessions=sessions, task=task) == 4
+    assert weekly_replay.score_next_week(sessions=sessions, task=task, now=now)
+    assert not weekly_replay.score_next_week(sessions=sessions, task=task, now=now)
+
+    with sessions() as session:
+        score = session.scalar(select(WeeklyModelScore).where(WeeklyModelScore.task_name == task.TASK_NAME))
+        assert score is not None
+        assert score.warmup_sha256 is None
+        assert score.error is None
+        assert (score.week_start, score.predictions, score.targets, score.scored) == (week, 3, 3, 2)
+        assert score.metrics["ROCAUC"] == 1.0
+        view = weekly.leaderboard(session=session, task=task, now=now)
+        (row,) = view["rows"]
+        assert row["active"] and row["recorded"]
+        assert row["scores"][week] == {"value": 1.0, "observations": 2, "targets": 3, "complete": False}
 
 
 def test_weekly_leaderboard_ranks_the_configured_metric(*, sessions: sessionmaker[Session]) -> None:
