@@ -17,14 +17,17 @@ The moment at which the observation's input was measured. It determines the fore
 _Avoid_: Insertion time
 
 **Observation week**:
-The Monday-to-Monday UTC interval in which Everbench accepts an observation.
+The Monday-to-Monday UTC interval that contains an observation's forecast origin.
 A later resolution belongs to the observation's week.
 
 **Resolution readiness**:
 The point at which Everbench has both an observation and its final outcome available to the learner.
 
 **Archive week**:
-The immutable record of a task's observations for one completed observation week and their resolutions.
+The immutable record of a task's observations and resolutions when an observation week closes.
+
+**Warm-up week**:
+The observation week immediately before the scored week. Its resolutions can affect learning during replay.
 
 **Model snapshot**
 

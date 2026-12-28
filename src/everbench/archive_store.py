@@ -10,7 +10,13 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from everbench import event_store
-from everbench.schema import JSON_TYPE, ArchiveManifest, BenchmarkEvent, BenchmarkLabel, UTCDateTime
+from everbench.records import utc_week_start
+from everbench.schema import JSON_TYPE, ArchiveManifest, ArchiveWeekSeal, BenchmarkEvent, BenchmarkLabel, UTCDateTime
+
+WEEK_MEMBERSHIP = """(
+    event.archive_week = :week_start
+    OR (event.archive_week IS NULL AND event.inserted_at >= :start AND event.inserted_at < :end)
+)"""
 
 
 def task_archives(*, session: Session, task_name: str) -> list[ArchiveManifest]:
@@ -41,14 +47,29 @@ def archive_for_week(*, session: Session, task_name: str, event_date: date) -> A
 
 
 def next_archive_week(*, session: Session, task_name: str, cutoff: datetime) -> date | None:
-    """Return the oldest UTC availability week old enough to archive."""
-    earliest = session.scalar(
+    """Return the oldest observation week with rows to archive."""
+    assigned = session.scalar(
+        select(BenchmarkEvent.archive_week)
+        .where(BenchmarkEvent.task_name == task_name, BenchmarkEvent.archive_week < cutoff.date())
+        .order_by(BenchmarkEvent.archive_week)
+        .limit(1)
+    )
+    legacy = session.scalar(
         select(BenchmarkEvent.inserted_at)
-        .where(BenchmarkEvent.task_name == task_name, BenchmarkEvent.inserted_at < cutoff)
+        .where(
+            BenchmarkEvent.task_name == task_name,
+            BenchmarkEvent.archive_week.is_(None),
+            BenchmarkEvent.inserted_at < cutoff,
+        )
         .order_by(BenchmarkEvent.inserted_at)
         .limit(1)
     )
-    return earliest.date() - timedelta(days=earliest.weekday()) if earliest else None
+    legacy_week = utc_week_start(timestamp=legacy) if legacy else None
+    return min((week for week in (assigned, legacy_week) if week is not None), default=None)
+
+
+def seal_week(*, session: Session, task_name: str, week_start: date) -> None:
+    session.execute(insert(ArchiveWeekSeal).values(task_name=task_name, week_start=week_start).on_conflict_do_nothing())
 
 
 def _week_bounds(*, week_start: date) -> tuple[datetime, datetime]:
@@ -57,7 +78,7 @@ def _week_bounds(*, week_start: date) -> tuple[datetime, datetime]:
 
 
 def archive_week_ready(*, session: Session, task_name: str, week_start: date) -> bool:
-    """Return whether every event in a closed availability week is complete."""
+    """Return whether every event in the observation week is complete."""
     start, end = _week_bounds(week_start=week_start)
     incomplete = session.scalar(
         text(
@@ -66,7 +87,7 @@ def archive_week_ready(*, session: Session, task_name: str, week_start: date) ->
                      FROM benchmark_events AS event
                      LEFT JOIN benchmark_labels AS label USING (task_name, event_id)
                     WHERE event.task_name = :task_name
-                      AND event.inserted_at >= :start AND event.inserted_at < :end
+                      AND {WEEK_MEMBERSHIP}
                       AND (
                           label.event_id IS NULL OR EXISTS (
                               SELECT 1 FROM benchmark_models AS model
@@ -76,14 +97,17 @@ def archive_week_ready(*, session: Session, task_name: str, week_start: date) ->
                           )
                       )
                )"""
-        ).bindparams(bindparam("start", type_=UTCDateTime()), bindparam("end", type_=UTCDateTime())),
-        {"task_name": task_name, "start": start, "end": end},
+        ).bindparams(
+            bindparam("start", type_=UTCDateTime()),
+            bindparam("end", type_=UTCDateTime()),
+        ),
+        {"task_name": task_name, "start": start, "end": end, "week_start": week_start.isoformat()},
     )
     return not bool(incomplete)
 
 
 def archive_rows(*, session: Session, task_name: str, week_start: date) -> list[dict[str, Any]]:
-    """Load one complete availability week in deterministic replay order."""
+    """Load one complete observation week in deterministic replay order."""
     start, end = _week_bounds(week_start=week_start)
     rows = session.execute(
         text(
@@ -94,7 +118,7 @@ def archive_rows(*, session: Session, task_name: str, week_start: date) -> list[
                JOIN benchmark_labels AS label USING (task_name, event_id)
                LEFT JOIN benchmark_ready_labels AS ready USING (task_name, event_id)
                WHERE event.task_name = :task_name
-                 AND event.inserted_at >= :start AND event.inserted_at < :end
+                 AND {WEEK_MEMBERSHIP}
                  AND NOT EXISTS (
                    SELECT 1 FROM benchmark_models AS model
                    WHERE model.task_name = event.task_name AND model.active
@@ -112,7 +136,7 @@ def archive_rows(*, session: Session, task_name: str, week_start: date) -> list[
             available_at=UTCDateTime(),
             ready_at=UTCDateTime(),
         ),
-        {"task_name": task_name, "start": start, "end": end},
+        {"task_name": task_name, "start": start, "end": end, "week_start": week_start.isoformat()},
     ).mappings()
     return [dict(row) for row in rows]
 

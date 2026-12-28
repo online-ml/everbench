@@ -152,6 +152,21 @@ def lock_model_registrations(*, session: Session, task_name: str) -> None:
     lock_transaction(session=session, name=f"model-registration:{task_name}")
 
 
+def replayable_registrations(*, session: Session, task_name: str) -> list[ModelRegistration]:
+    return list(
+        session.scalars(
+            select(ModelRegistration)
+            .join(ModelArtifact, ModelArtifact.artifact_id == ModelRegistration.artifact_id)
+            .where(
+                ModelRegistration.task_name == task_name,
+                ModelRegistration.active,
+                ModelArtifact.metadata_["replayable"].as_boolean().is_not(False),
+            )
+            .order_by(ModelRegistration.created_at, ModelRegistration.model_id)
+        )
+    )
+
+
 def _delete_unreferenced_artifacts(*, session: Session, artifact_ids: set[str]) -> None:
     if not artifact_ids:
         return

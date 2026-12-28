@@ -13,6 +13,7 @@ from everbench.archive import replay_archive
 from everbench.metrics import ExactROCAUC
 from everbench.replay import read_examples, replay
 from everbench.tasks import load_task
+from tasks.enwiki_revert_risk.auto.prepare import _select_archives
 
 
 class DelayedRate:
@@ -176,3 +177,82 @@ def test_exact_roc_auc_uses_pair_order_and_half_credit_for_ties() -> None:
     for target, score in ((0, 0.02), (0, 0.04), (1, 0.04), (1, 0.08)):
         metric.update(target, score)
     assert metric.get() == 0.875
+
+
+def test_source_weeks_are_merged_in_receipt_order(*, tmp_path: Path) -> None:
+    class Model:
+        def __init__(self) -> None:
+            self.trace = []
+            self.ready = False
+
+        def predict_one(self, *, event_id: str, event: dict) -> float:
+            self.trace.append(("predict", event_id))
+            return 0.8 if self.ready else 0.2
+
+        def learn_one(self, *, event_id: str, event: dict, label: int) -> None:
+            self.trace.append(("learn", event_id))
+            self.ready = True
+
+    def row(*, identifier: str, origin: str, arrive: int, resolve: int, label: int) -> dict:
+        return {
+            "event_id": identifier,
+            "event_sequence": arrive,
+            "observation_order": arrive,
+            "resolution_order": resolve,
+            "payload_json": "{}",
+            "event_origin_at": origin,
+            "event_available_at": "2026-12-14T00:01:00+00:00",
+            "label_available_at": "2026-12-14T00:02:00+00:00",
+            "label": label,
+        }
+
+    warmup = tmp_path / "warmup.parquet"
+    scored = tmp_path / "scored.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                row(identifier="late-warmup", origin="2026-12-13T23:59:59+00:00", arrive=2, resolve=3, label=1),
+            ]
+        ).replace_schema_metadata({b"everbench.week_start": b"2026-12-07"}),
+        warmup,
+    )
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                row(identifier="early", origin="2026-12-14T00:00:00+00:00", arrive=1, resolve=6, label=0),
+                row(identifier="sealed-week", origin="2026-12-06T23:59:00+00:00", arrive=4, resolve=7, label=1),
+                row(identifier="later", origin="2026-12-14T00:00:10+00:00", arrive=5, resolve=8, label=1),
+            ]
+        ).replace_schema_metadata({b"everbench.week_start": b"2026-12-14"}),
+        scored,
+    )
+
+    model = Model()
+    result = replay_archive(
+        task=load_task(path="tasks/enwiki_revert_risk/task.py"),
+        uploaded_model=model,
+        path=scored,
+        warmup_path=warmup,
+    )
+
+    assert model.trace == [
+        ("predict", "early"),
+        ("predict", "late-warmup"),
+        ("learn", "late-warmup"),
+        ("predict", "later"),
+        ("learn", "early"),
+        ("learn", "later"),
+    ]
+    assert result["warmup_predictions"] == 1
+    assert result["predictions"] == result["labels"] == 2
+    assert result["metrics"]["ROCAUC"] == 1.0
+
+
+def test_experiment_chooses_the_latest_consecutive_ordered_weeks() -> None:
+    isolated = {"week_start": "2026-12-28", "format_version": 2}
+    scored = {"week_start": "2026-12-14", "format_version": 2}
+    warmup = {"week_start": "2026-12-07", "format_version": 2}
+    legacy = {"week_start": "2026-11-30"}
+    manifests = [isolated, scored, warmup, legacy]
+    assert _select_archives(manifests=manifests, legacy=False) == (scored, warmup)
+    assert _select_archives(manifests=manifests, legacy=True) == (legacy, None)

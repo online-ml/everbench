@@ -60,6 +60,7 @@ def test_homepage_renders_configured_weekly_metric(
             "weeks": [current, prior, missing],
             "year_spans": [(2027, 1), (2026, 2)],
             "current_week": current,
+            "pending_weeks": {current, missing},
             "ranking_week": prior,
             "rows": [
                 {
@@ -76,7 +77,7 @@ def test_homepage_renders_configured_weekly_metric(
     response = client.get("/")
 
     assert response.status_code == 200
-    assert f"Live {metric_name} by UTC scoring week" in response.text
+    assert f"Weekly {metric_name}. Italic weeks are still receiving labels." in response.text
     assert f'href="/tasks/{task_name}"' in response.text
     direction = "descending" if bigger_is_better else "ascending"
     assert f'aria-sort="{direction}"' in response.text

@@ -1,97 +1,65 @@
-"""Weekly scores for tasks with a configured leaderboard metric."""
+"""Display completed replay scores and weeks that still receive labels."""
 
 from __future__ import annotations
 
-import pickle
 from collections import Counter
-from datetime import UTC, date, datetime, timedelta
-from math import isfinite
+from datetime import UTC, datetime, time, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from everbench.models import metric_inputs_for
-from everbench.records import ReadyObservation
-from everbench.schema import ModelRegistration, WeeklyModelScore
+from everbench.model_store import replayable_registrations
+from everbench.records import utc_week_start
+from everbench.schema import BenchmarkEvent, LabelSchedule, WeeklyModelScore
 from everbench.tasks import TaskDefinition
-
-
-def _week_start(*, timestamp: datetime) -> date:
-    day = timestamp.astimezone(UTC).date()
-    return day - timedelta(days=day.weekday())
-
-
-def record_scores(
-    *,
-    session: Session,
-    task: TaskDefinition,
-    registration: ModelRegistration,
-    observations: list[ReadyObservation],
-    scored_at: datetime,
-) -> None:
-    """Persist scores in the UTC week when the learner evaluates the batch."""
-    if not observations:
-        return
-    metric_name = task.WEEKLY_LEADERBOARD_METRIC
-    key = {
-        "task_name": registration.task_name,
-        "metric_name": metric_name,
-        "week_start": _week_start(timestamp=scored_at),
-        "model_id": registration.model_id,
-        "model_created_at": registration.created_at,
-    }
-    score = session.get(WeeklyModelScore, key)
-    if score is None:
-        score = WeeklyModelScore(**key, observations=0)
-        session.add(score)
-        metric, positives = task.weekly_metric.clone(), 0
-    else:
-        metric, positives = pickle.loads(score.state)
-    for observation in observations:
-        target, prediction = metric_inputs_for(
-            task=task, metric=metric, y_true=observation.target, prediction=observation.prediction
-        )
-        metric.update(target, prediction)
-        if metric_name == "ROCAUC":
-            positives += target == metric.pos_val
-    score.observations += len(observations)
-    value = float(metric.get())
-    has_coverage = metric_name != "ROCAUC" or 0 < positives < score.observations
-    score.value = value if has_coverage and isfinite(value) else None
-    score.state = pickle.dumps((metric, positives), protocol=pickle.HIGHEST_PROTOCOL)
 
 
 def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dict:
     """Read eight weeks of scores without scanning events, labels, or artifacts."""
     metric = task.weekly_metric
     metric_name = task.WEEKLY_LEADERBOARD_METRIC
-    current = _week_start(timestamp=now)
+    current = utc_week_start(timestamp=now)
     weeks = [current - timedelta(weeks=offset) for offset in range(8)]
-    models = {
-        (model_id, created_at): {}
-        for model_id, created_at in session.execute(
-            select(ModelRegistration.model_id, ModelRegistration.created_at).where(
-                ModelRegistration.task_name == task.TASK_NAME, ModelRegistration.active
-            )
-        )
+    label_delay = timedelta(seconds=task.label_policy.close_after_seconds if task.label_policy else 0)
+    pending_weeks = {
+        week for week in weeks if now < datetime.combine(week + timedelta(weeks=1), time.min, tzinfo=UTC) + label_delay
     }
-    for model_id, created_at, week, value, observations in session.execute(
-        select(
-            WeeklyModelScore.model_id,
-            WeeklyModelScore.model_created_at,
-            WeeklyModelScore.week_start,
-            WeeklyModelScore.value,
-            WeeklyModelScore.observations,
-        ).where(
+    pending_weeks.update(
+        week
+        for week in session.scalars(
+            select(BenchmarkEvent.archive_week)
+            .join(
+                LabelSchedule,
+                (LabelSchedule.task_name == BenchmarkEvent.task_name)
+                & (LabelSchedule.event_id == BenchmarkEvent.event_id),
+            )
+            .where(BenchmarkEvent.task_name == task.TASK_NAME, BenchmarkEvent.archive_week.in_(weeks))
+            .distinct()
+        )
+        if week is not None
+    )
+    models = {
+        (registration.model_id, registration.created_at): {}
+        for registration in replayable_registrations(session=session, task_name=task.TASK_NAME)
+    }
+    for score in session.scalars(
+        select(WeeklyModelScore).where(
             WeeklyModelScore.task_name == task.TASK_NAME,
-            WeeklyModelScore.metric_name == metric_name,
             WeeklyModelScore.week_start.in_(weeks),
         )
     ):
-        models.setdefault((model_id, created_at), {})[week] = {"value": value, "observations": observations}
+        value = score.metrics.get(metric_name) if score.error is None and score.scored == score.targets else None
+        models.setdefault((score.model_id, score.model_created_at), {})[score.week_start] = {
+            "value": value,
+            "observations": score.scored,
+        }
 
     ranking_week = next(
-        (week for week in weeks[1:] if any(row.get(week, {}).get("value") is not None for row in models.values())),
+        (
+            week
+            for week in weeks
+            if week not in pending_weeks and any(row.get(week, {}).get("value") is not None for row in models.values())
+        ),
         current,
     )
     direction = -1 if metric.bigger_is_better else 1
@@ -114,6 +82,7 @@ def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dic
         "weeks": weeks,
         "year_spans": year_spans,
         "current_week": current,
+        "pending_weeks": pending_weeks,
         "ranking_week": ranking_week,
         "rows": rows,
     }

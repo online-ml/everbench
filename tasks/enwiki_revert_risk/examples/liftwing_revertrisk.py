@@ -23,6 +23,7 @@ def _error_detail(*, error: HTTPError) -> str:
 class LiftWingRevertRisk:
     """Return Lift Wing's probability that a Wikipedia revision is reverted."""
 
+    replayable = False
     endpoint = "https://api.wikimedia.org/service/lw/inference/v1/models/revertrisk-language-agnostic:predict"
 
     def __init__(

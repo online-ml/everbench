@@ -443,6 +443,10 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
         examples = validation_examples(session=session, task_name=task_name)
         try:
             candidate = PickledModel(model_id="validation", model=artifacts.loads(payload=payload, signature=signature))
+            replayable = metadata.get("replayable", True)
+            if not isinstance(replayable, bool):
+                raise ValueError("replayable must be a boolean")
+            replayable = replayable and getattr(candidate.model, "replayable", True) is not False
             example_count = validate_model(task=task, candidate=candidate, examples=examples)
             class_name = type(candidate.model).__name__
         except Exception as error:
@@ -452,6 +456,7 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
                 **metadata,
                 "class_definition": class_definition,
                 "class_name": class_name,
+                "replayable": replayable,
             }
             artifact_record = model_store.store_artifact(
                 session=session, payload=payload, signature=signature, metadata=metadata

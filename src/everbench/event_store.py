@@ -11,9 +11,17 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from everbench.db import allocate_sequence, lock_transaction
-from everbench.records import LabelInput, LabelledExample, Observation, PendingPrediction, ReadyObservation
+from everbench.records import (
+    LabelInput,
+    LabelledExample,
+    Observation,
+    PendingPrediction,
+    ReadyObservation,
+    utc_week_start,
+)
 from everbench.schema import (
     JSON_TYPE,
+    ArchiveWeekSeal,
     BenchmarkEvent,
     BenchmarkLabel,
     LabelSchedule,
@@ -38,6 +46,18 @@ def add_events(
         return []
     sequences = allocate_sequence(session=session, name="events", count=len(events))
     replay_orders = allocate_sequence(session=session, name="replay", count=len(events))
+    received_at = datetime.now(UTC)
+    receipt_week = utc_week_start(timestamp=received_at)
+    event_times = [datetime.fromtimestamp(event.timestamp, UTC) for event in events]
+    source_weeks = [utc_week_start(timestamp=event_time) for event_time in event_times]
+    weeks = set(source_weeks)
+    sealed = set(
+        session.scalars(
+            select(ArchiveWeekSeal.week_start).where(
+                ArchiveWeekSeal.task_name == task_name, ArchiveWeekSeal.week_start.in_(weeks)
+            )
+        )
+    )
     statement = (
         insert(BenchmarkEvent)
         .values(
@@ -47,10 +67,14 @@ def add_events(
                     "event_id": event.event_id,
                     "sequence": sequence,
                     "replay_order": replay_order,
-                    "event_time": datetime.fromtimestamp(event.timestamp, UTC),
+                    "archive_week": receipt_week if source_week in sealed else source_week,
+                    "event_time": event_time,
+                    "inserted_at": received_at,
                     "event": event.payload,
                 }
-                for event, sequence, replay_order in zip(events, sequences, replay_orders, strict=True)
+                for event, sequence, replay_order, event_time, source_week in zip(
+                    events, sequences, replay_orders, event_times, source_weeks, strict=True
+                )
             ]
         )
         .on_conflict_do_nothing(index_elements=["task_name", "event_id"])
@@ -62,13 +86,13 @@ def add_events(
     if policy is not None and accepted:
         # An inbox label may precede the observation. Apply its source-time
         # horizon only to newly inserted observations, never to existing defaults.
-        event_times = {event.event_id: event.timestamp for event in accepted}
+        accepted_times = {event.event_id: event.timestamp for event in accepted}
         for label in session.scalars(
             select(BenchmarkLabel).where(BenchmarkLabel.task_name == task_name, BenchmarkLabel.event_id.in_(inserted))
         ):
             if (
                 label.available_at.timestamp()
-                > event_times[label.event_id] + policy.delay_seconds + policy.tolerance_seconds
+                > accepted_times[label.event_id] + policy.delay_seconds + policy.tolerance_seconds
             ):
                 session.delete(label)
         session.flush()

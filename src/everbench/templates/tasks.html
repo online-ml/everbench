@@ -9,7 +9,7 @@
       {% if weekly_scores.rows %}
         <div class="table-scroll">
           <table class="weekly-leaderboard">
-            <caption>Live {{ weekly_scores.metric_name }} by UTC scoring week. Current week scores are italicized.</caption>
+            <caption>Weekly {{ weekly_scores.metric_name }}. Italic weeks are still receiving labels.</caption>
             <colgroup></colgroup>
             {% for year, span in weekly_scores.year_spans %}
               <colgroup span="{{ span }}"></colgroup>
@@ -23,7 +23,7 @@
               </tr>
               <tr>
                 {% for week in weekly_scores.weeks %}
-                  <th scope="col"{% if week == weekly_scores.ranking_week %} aria-sort="{{ 'descending' if weekly_scores.bigger_is_better else 'ascending' }}"{% endif %}{% if week == weekly_scores.current_week %} class="week-in-progress"{% endif %}>
+                  <th scope="col"{% if week == weekly_scores.ranking_week and week not in weekly_scores.pending_weeks %} aria-sort="{{ 'descending' if weekly_scores.bigger_is_better else 'ascending' }}"{% endif %}{% if week in weekly_scores.pending_weeks %} class="week-in-progress"{% endif %}>
                     <time datetime="{{ week.isoformat() }}" title="Week of {{ week.isoformat() }} UTC">W{{ week.isocalendar().week }}</time>
                   </th>
                 {% endfor %}
@@ -36,7 +36,7 @@
                   {% for week in weekly_scores.weeks %}
                     {% set score = model.scores.get(week) %}
                     {% if score and score.value is not none %}
-                      <td{% if week == weekly_scores.current_week %} class="week-in-progress"{% endif %} title="{{ score.observations|number }} scored observations">{{ "%.3f"|format(score.value) }}</td>
+                      <td{% if week in weekly_scores.pending_weeks %} class="week-in-progress"{% endif %} title="{{ score.observations|number }} scored observations">{{ "%.3f"|format(score.value) }}</td>
                     {% else %}
                       <td class="muted" aria-label="Score unavailable">—</td>
                     {% endif %}

@@ -6,7 +6,7 @@ import copy
 import json
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from heapq import heappop, heappush
 from itertools import chain
 from pathlib import Path
@@ -26,6 +26,8 @@ class ArchiveExample:
     resolved_at: datetime
     observation_order: int | None = None
     resolution_order: int | None = None
+    origin_at: datetime | None = None
+    archive_week: date | None = None
     score: bool = True
 
 
@@ -34,12 +36,17 @@ def read_examples(*, path: Path | bytes, score: bool = True) -> Iterator[Archive
     import pyarrow.parquet as pq
 
     parquet = pq.ParquetFile(pa.BufferReader(path) if isinstance(path, bytes) else path)
+    metadata = parquet.schema_arrow.metadata or {}
+    week_value = metadata.get(b"everbench.week_start")
+    archive_week = date.fromisoformat(week_value.decode()) if week_value else None
     columns = ["event_id", "event_sequence", "payload_json", "label", "event_available_at", "label_available_at"]
     order_columns = {"observation_order", "resolution_order"}
     archive_order_columns = order_columns.intersection(parquet.schema_arrow.names)
     if archive_order_columns and archive_order_columns != order_columns:
         raise ValueError("archive must contain both observation and resolution order")
     columns.extend(sorted(archive_order_columns))
+    if "event_origin_at" in parquet.schema_arrow.names:
+        columns.append("event_origin_at")
     for batch in parquet.iter_batches(columns=columns):
         for row in batch.to_pylist():
             event_at = datetime.fromisoformat(row["event_available_at"])
@@ -49,6 +56,7 @@ def read_examples(*, path: Path | bytes, score: bool = True) -> Iterator[Archive
                 raise TypeError(f"archived event {row['event_id']!r} is not a mapping")
             observation_order = row.get("observation_order")
             resolution_order = row.get("resolution_order")
+            origin_at = row.get("event_origin_at")
             if archive_order_columns and (
                 not isinstance(observation_order, int)
                 or not isinstance(resolution_order, int)
@@ -64,6 +72,8 @@ def read_examples(*, path: Path | bytes, score: bool = True) -> Iterator[Archive
                 resolved_at=resolved_at,
                 observation_order=observation_order,
                 resolution_order=resolution_order,
+                origin_at=datetime.fromisoformat(origin_at) if origin_at else None,
+                archive_week=archive_week,
                 score=score,
             )
 

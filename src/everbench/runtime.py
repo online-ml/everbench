@@ -42,6 +42,26 @@ def _log_failure(*, context: str, name: str, error: BaseException) -> None:
     )
 
 
+def _run_archive_command(*, command: str, task: TaskDefinition, stop: threading.Event) -> int:
+    args = [sys.executable, "-m", "everbench.cli", command, task.__file__]
+    with subprocess.Popen(args, stdout=subprocess.PIPE, text=True) as process:
+        while not stop.is_set():
+            try:
+                output, _ = process.communicate(timeout=1)
+            except subprocess.TimeoutExpired:
+                continue
+            if process.returncode:
+                raise subprocess.CalledProcessError(process.returncode, args)
+            return int(output.strip())
+        process.terminate()
+        try:
+            process.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+        return 0
+
+
 def _cgroup_memory() -> tuple[int, int, int, int] | None:
     """Read Linux container memory totals, separating anonymous and file pages."""
     try:
@@ -152,17 +172,14 @@ def run_task(
             try:
                 # Archiving a full week can allocate much more memory than the
                 # live worker. Let the OS reclaim that memory when it finishes.
-                count = int(
-                    subprocess.check_output(
-                        [sys.executable, "-m", "everbench.cli", "archive-once", task.__file__],
-                        text=True,
-                    ).strip()
-                )
+                count = _run_archive_command(command="archive-once", task=task, stop=stop)
                 if count:
                     logging.info("archived one weekly file with %d %s events", count, task.TASK_NAME)
                     engine = sessions.kw.get("bind")
                     if engine is not None:
                         release_sqlite_file_cache(engine=engine)
+                while not stop.is_set() and _run_archive_command(command="score-week-once", task=task, stop=stop):
+                    pass
             except Exception:
                 # Source rows remain in SQLite and a later cycle retries.
                 logging.exception("archiver cycle failed")
