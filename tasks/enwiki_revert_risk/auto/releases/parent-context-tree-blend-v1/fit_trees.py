@@ -7,12 +7,10 @@ import hashlib
 import json
 import runpy
 from datetime import datetime
+from importlib import import_module
 from pathlib import Path
 
 import numpy as np
-
-# This release's training dependencies are installed separately.
-from sklearn.ensemble import HistGradientBoostingClassifier  # ty: ignore[unresolved-import]
 
 from everbench.replay import read_examples
 
@@ -51,7 +49,9 @@ def fit_trees(*, archive_path: Path, output: Path) -> None:
     if count != training["training_rows"] or int(targets.sum()) != training["positive_labels"]:
         raise ValueError("Training label coverage differs from the release")
 
-    fitter = HistGradientBoostingClassifier(
+    # Training dependencies are installed separately from the benchmark.
+    ensemble = import_module("sklearn.ensemble")
+    fitter = ensemble.HistGradientBoostingClassifier(
         max_iter=75,
         max_leaf_nodes=15,
         min_samples_leaf=160,
