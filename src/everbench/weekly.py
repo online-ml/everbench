@@ -3,15 +3,29 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
+from typing import TypedDict
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from everbench.model_store import replayable_registrations
+from everbench.model_store import weekly_registrations
 from everbench.records import utc_week_start
 from everbench.schema import BenchmarkEvent, LabelSchedule, WeeklyModelScore
 from everbench.tasks import TaskDefinition
+
+
+class _ScoreCell(TypedDict):
+    value: float | None
+    observations: int
+    targets: int
+    complete: bool
+
+
+class _ModelRow(TypedDict):
+    active: bool
+    recorded: bool
+    scores: dict[date, _ScoreCell]
 
 
 def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dict:
@@ -38,9 +52,9 @@ def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dic
         )
         if week is not None
     )
-    models = {
-        (registration.model_id, registration.created_at): {}
-        for registration in replayable_registrations(session=session, task_name=task.TASK_NAME)
+    models: dict[tuple[str, datetime], _ModelRow] = {
+        (registration.model_id, registration.created_at): {"active": True, "recorded": not replayable, "scores": {}}
+        for registration, replayable in weekly_registrations(session=session, task_name=task.TASK_NAME)
     }
     for score in session.scalars(
         select(WeeklyModelScore).where(
@@ -48,29 +62,41 @@ def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dic
             WeeklyModelScore.week_start.in_(weeks),
         )
     ):
-        value = score.metrics.get(metric_name) if score.error is None and score.scored == score.targets else None
-        models.setdefault((score.model_id, score.model_created_at), {})[score.week_start] = {
-            "value": value,
+        recorded = score.warmup_sha256 is None
+        model = models.setdefault(
+            (score.model_id, score.model_created_at), {"active": False, "recorded": recorded, "scores": {}}
+        )
+        complete = score.scored == score.targets
+        valid = score.error is None and score.scored > 0 and (recorded or complete)
+        model["scores"][score.week_start] = {
+            "value": score.metrics.get(metric_name) if valid else None,
             "observations": score.scored,
+            "targets": score.targets,
+            "complete": complete,
         }
 
     ranking_week = next(
         (
             week
             for week in weeks
-            if week not in pending_weeks and any(row.get(week, {}).get("value") is not None for row in models.values())
+            if week not in pending_weeks
+            and any(
+                (cell := row["scores"].get(week)) and cell["complete"] and cell["value"] is not None
+                for row in models.values()
+            )
         ),
         current,
     )
     direction = -1 if metric.bigger_is_better else 1
     rows = []
-    for (model_id, created_at), scores in models.items():
-        ranking_score = scores.get(ranking_week, {}).get("value")
+    for (model_id, created_at), model in models.items():
+        ranking_cell = model["scores"].get(ranking_week)
+        ranking_score = ranking_cell["value"] if ranking_cell and ranking_cell["complete"] else None
         rows.append(
             {
                 "model_id": model_id,
                 "created_at": created_at,
-                "scores": scores,
+                **model,
                 "rank": direction * ranking_score if ranking_score is not None else float("inf"),
             }
         )

@@ -26,11 +26,25 @@
         <tbody>
           {% for model in weekly_scores.rows %}
             <tr>
-              <th scope="row" title="Registered {{ model.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">{{ model.model_id }}</th>
+              <th scope="row" title="Registered {{ model.created_at.strftime('%Y-%m-%d %H:%M UTC') }}">
+                {% if model.active %}
+                  <button class="model-name" type="button" data-model-dialog-url="{{ url_for('model_detail', task_name=task_name, model_id=model.model_id) }}" data-model-dialog-heading="{{ model.model_id }}">{{ model.model_id }}</button>
+                {% else %}
+                  {{ model.model_id }}
+                {% endif %}
+                {% if model.recorded %}<small class="recorded-score">Recorded API predictions</small>{% endif %}
+              </th>
               {% for week in weekly_scores.weeks %}
                 {% set score = model.scores.get(week) %}
                 {% if score and score.value is not none %}
-                  <td{% if week in weekly_scores.pending_weeks %} class="week-in-progress"{% endif %} title="{{ score.observations|number }} scored observations">{{ "%.3f"|format(score.value) }}</td>
+                  {% if model.recorded %}
+                    <td{% if week in weekly_scores.pending_weeks %} class="week-in-progress"{% endif %} title="{{ score.observations|number }} of {{ score.targets|number }} labeled edits scored">
+                      {{ "%.3f"|format(score.value) }}
+                      <small class="recorded-score">{{ "%.1f"|format(100 * score.observations / score.targets) }}% coverage</small>
+                    </td>
+                  {% else %}
+                    <td{% if week in weekly_scores.pending_weeks %} class="week-in-progress"{% endif %} title="{{ score.observations|number }} scored observations">{{ "%.3f"|format(score.value) }}</td>
+                  {% endif %}
                 {% else %}
                   <td class="muted" aria-label="{{ 'Labels pending' if week in weekly_scores.pending_weeks else 'Score unavailable' }}">—</td>
                 {% endif %}

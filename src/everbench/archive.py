@@ -24,6 +24,7 @@ from everbench.metrics import ExactROCAUC, MetricTracker
 from everbench.models import PickledModel, metric_inputs_for, prediction_for
 from everbench.records import LabelledExample
 from everbench.replay import ArchiveExample, read_examples, replay
+from everbench.schema import ModelRegistration
 from everbench.tasks import TaskDefinition
 
 
@@ -138,6 +139,61 @@ def _score_cohorts(
             yield observation if score == observation.score else replace(observation, score=score)
 
 
+def _archive_tracker(*, task: TaskDefinition, exact: bool) -> MetricTracker:
+    tracker = MetricTracker.fresh(problem_type=task.PROBLEM_TYPE, prototypes=task.METRICS)
+    if exact:
+        for name, metric in tracker.metrics.items():
+            if isinstance(metric, ROCAUC):
+                tracker.metrics[name] = ExactROCAUC(pos_val=metric.pos_val)
+    return tracker
+
+
+def score_recorded_predictions(
+    *, task: TaskDefinition, data: bytes, week_start: date, model: ModelRegistration
+) -> dict[str, Any]:
+    """Score the original API outputs on the labeled edits they cover."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    parquet = pq.ParquetFile(pa.BufferReader(data))
+    columns = ["event_origin_at", "label"]
+    if "predictions" in parquet.schema_arrow.names:
+        columns.append("predictions")
+    week_end = week_start + timedelta(days=7)
+    created_at = model.created_at.isoformat()
+    tracker = _archive_tracker(task=task, exact=True)
+    inputs_for = partial(metric_inputs_for, task=task)
+    observations = predictions = targets = 0
+    for batch in parquet.iter_batches(columns=columns):
+        for row in batch.to_pylist():
+            day = datetime.fromisoformat(row["event_origin_at"]).astimezone(UTC).date()
+            if not week_start <= day < week_end:
+                continue
+            observations += 1
+            target = row["label"]
+            targets += target is not None
+            for prediction in row.get("predictions", ()):
+                if (
+                    prediction["model_id"] == model.model_id
+                    and prediction["model_created_at"] == created_at
+                    and prediction["artifact_id"] == model.artifact_id
+                    and prediction["status"] == "predicted"
+                ):
+                    predictions += 1
+                    if target is not None:
+                        tracker.update(
+                            y_true=target, prediction=json.loads(prediction["prediction_json"]), inputs_for=inputs_for
+                        )
+                    break
+    return {
+        "predictions": predictions,
+        "targets": targets,
+        "labels": tracker.observations,
+        "metrics": tracker.values(),
+        "unavailable_predictions": observations - predictions,
+    }
+
+
 def replay_archive(
     *, task: TaskDefinition, uploaded_model: Any, path: Path | bytes, warmup_path: Path | bytes | None = None
 ) -> dict[str, Any]:
@@ -148,11 +204,11 @@ def replay_archive(
     the metric population. Legacy archives replay using their timestamps.
     """
     model = PickledModel(model_id="backtest", model=uploaded_model)
-    tracker = MetricTracker.fresh(problem_type=task.PROBLEM_TYPE, prototypes=task.METRICS)
     remaining = read_examples(path=path)
     first = next(remaining, None)
     observations = chain(() if first is None else (first,), remaining)
     ordered = first is not None and first.observation_order is not None
+    tracker = _archive_tracker(task=task, exact=ordered)
     week_start = first.archive_week if first is not None else None
     if warmup_path is not None:
         if not ordered:
@@ -172,10 +228,6 @@ def replay_archive(
         observations = _score_cohorts(
             observations=observations, week_start=week_start, include_warmup=warmup_path is not None
         )
-    if ordered:
-        for name, metric in tracker.metrics.items():
-            if isinstance(metric, ROCAUC):
-                tracker.metrics[name] = ExactROCAUC(pos_val=metric.pos_val)
     result = replay(
         observations=observations,
         predict=partial(prediction_for, task=task, model=model),

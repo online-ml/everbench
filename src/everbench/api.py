@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import sys
 from collections.abc import Callable
@@ -152,84 +151,6 @@ def task_source_url(*, task) -> str:
     return f"https://github.com/online-ml/everbench/blob/main/{relative_path}"
 
 
-MEDALS = (
-    {"emoji": "🥇", "label": "gold medal"},
-    {"emoji": "🥈", "label": "silver medal"},
-    {"emoji": "🥉", "label": "bronze medal"},
-)
-
-
-def leaderboard_view(
-    *, rows: list[dict[str, Any]], configured_metrics: tuple[Any, ...], primary_metric: str | None = None
-) -> dict[str, Any]:
-    """Add metric placements and apply the task's natural default ordering."""
-    metrics = [
-        {
-            "name": type(metric).__name__,
-            "bigger_is_better": bool(metric.bigger_is_better),
-        }
-        for metric in configured_metrics
-    ]
-    if primary_metric is not None:
-        metrics.sort(key=lambda metric: metric["name"] != primary_metric)
-    cutoff = datetime.now(UTC) - timedelta(days=3)
-
-    def is_recent(*, row: dict[str, Any]) -> bool:
-        created_at = row.get("created_at")
-        if not isinstance(created_at, datetime):
-            return False
-        if created_at.tzinfo is None:
-            created_at = created_at.replace(tzinfo=UTC)
-        return created_at > cutoff
-
-    leaderboard = [{**row, "metric_medals": {}} for row in rows if not is_recent(row=row)]
-    recent_leaderboard = [{**row, "metric_medals": {}} for row in rows if is_recent(row=row)]
-
-    for metric in metrics:
-        scores = []
-        for index, row in enumerate(leaderboard):
-            value = row["metrics"].get(metric["name"])
-            if value is None:
-                continue
-            try:
-                score = float(value)
-            except (TypeError, ValueError):
-                continue
-            if math.isfinite(score):
-                scores.append((index, score))
-
-        scores.sort(key=lambda item: item[1], reverse=metric["bigger_is_better"])
-        previous_score = None
-        rank = 0
-        for position, (index, score) in enumerate(scores):
-            if previous_score is None or score != previous_score:
-                rank = position
-                previous_score = score
-            if rank >= len(MEDALS):
-                break
-            leaderboard[index]["metric_medals"][metric["name"]] = MEDALS[rank]
-
-    first_metric = metrics[0]
-
-    def first_metric_sort_key(row: dict[str, Any]) -> tuple[bool, float]:  # noqa: PLR0917 -- external positional protocol
-        value = row["metrics"].get(first_metric["name"])
-        try:
-            score = float(value)
-        except (TypeError, ValueError):
-            return True, 0
-        if not math.isfinite(score):
-            return True, 0
-        return False, -score if first_metric["bigger_is_better"] else score
-
-    leaderboard.sort(key=first_metric_sort_key)
-    recent_leaderboard.sort(key=first_metric_sort_key)
-    return {
-        "leaderboard": leaderboard,
-        "recent_leaderboard": recent_leaderboard,
-        "leaderboard_metrics": metrics,
-    }
-
-
 def task_snapshot(*, session: Session, task: TaskDefinition) -> dict[str, Any]:
     task_name = task.TASK_NAME
     heartbeats = [
@@ -244,14 +165,8 @@ def task_snapshot(*, session: Session, task: TaskDefinition) -> dict[str, Any]:
             hot_store = candidate if isinstance(candidate, dict) else None
         except ValueError:
             hot_store = None
-    leaderboard = leaderboard_view(
-        rows=reporting.task_leaderboard(session=session, task_name=task_name),
-        configured_metrics=task.METRICS,
-        primary_metric=task.LEADERBOARD_PRIMARY_METRIC,
-    )
     return {
         "stats": reporting.task_stats(session=session, task_name=task_name),
-        **leaderboard,
         "hot_store": hot_store,
     }
 

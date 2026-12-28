@@ -1,55 +1,3 @@
-{% macro leaderboard_table(rows, table_name, show_medals) -%}
-<div class="leaderboard-shell" data-leaderboard-shell {% if not rows %}hidden{% endif %}>
-{% for row in rows %}
-  {% if row.disabled_until %}
-    <div class="model-failure-marker" data-model-failure-marker="{{ row.model_id }}" hidden>
-      <button class="model-failure" type="button" data-model-dialog data-model-dialog-heading="{{ row.model_id }} / model failure" aria-label="Show model failure"></button>
-      <template>
-        <p>Paused after {{ row.failure_count }} consecutive failed cycle{{ "s" if row.failure_count != 1 else "" }}; retry {{ row.disabled_until|time_until }}{% if row.failed_at %} (last failure {{ row.failed_at|time_since }}){% endif %}.</p>
-        <pre><code>{{ row.last_error }}</code></pre>
-      </template>
-    </div>
-  {% endif %}
-{% endfor %}
-<div class="table-scroll">
-<table class="leaderboard" data-sortable data-sort-table="{{ table_name }}">
-  <colgroup>
-    <col class="leaderboard-model-column">
-    <col class="leaderboard-predictions-column">
-    <col span="4" class="leaderboard-operation-column">
-    {% for metric in leaderboard_metrics %}<col class="leaderboard-metric-column">{% endfor %}
-  </colgroup>
-  <thead>
-    <tr>
-      <th><button class="sort-control" type="button" data-sort-type="text">model</button></th>
-      <th><button class="sort-control" type="button" data-sort-type="number">predictions</button></th>
-      <th><button class="sort-control" type="button" data-sort-type="number">labels</button></th>
-      <th><button class="sort-control" type="button" data-sort-type="number">failures</button></th>
-      <th><button class="sort-control" type="button" data-sort-type="number">skipped</button></th>
-      <th><button class="sort-control" type="button" data-sort-type="number">memory</button></th>
-      {% for metric in leaderboard_metrics %}<th><button class="sort-control" type="button" data-sort-type="number"{% if loop.first %} data-sort-default-direction="{{ 'descending' if metric.bigger_is_better else 'ascending' }}"{% endif %}>{{ metric.name }}</button></th>{% endfor %}
-    </tr>
-  </thead>
-  <tbody>
-    {% for row in rows %}
-      <tr data-model-id="{{ row.model_id }}">
-        <td class="model-cell" data-sort-value="{{ row.model_id }}">
-          <button class="model-name" type="button" data-model-dialog-url="{{ url_for('model_detail', task_name=task_name, model_id=row.model_id) }}" data-model-dialog-heading="{{ row.model_id }}">{{ row.model_id }}</button>
-        </td>
-        <td class="number" data-sort-value="{{ row.predictions }}">{{ row.predictions|number }}</td>
-        <td class="number" data-sort-value="{{ row.labels }}">{{ row.labels|number }}</td>
-        <td class="number" data-sort-value="{{ row.error_count }}">{{ row.error_count|number }}</td>
-        <td class="number" data-sort-value="{{ row.skipped }}">{{ row.skipped|number }}</td>
-        <td class="number" data-sort-value="{{ row.model_bytes }}">{{ row.model_bytes|file_size }}</td>
-        {% for metric in leaderboard_metrics %}{% set score = row.metrics.get(metric.name) %}{% set medal = row.metric_medals.get(metric.name) if show_medals else none %}<td class="number" data-sort-value="{{ score if score is not none else '' }}">{% if score is not none %}{% if medal %}<span class="metric-medal" role="img" aria-label="{{ medal.label }}">{{ medal.emoji }}</span> {% endif %}{{ "%.3f"|format(score) }}{% else %}{% set missing_score_reason = "No score yet because this model has no evaluated labels." if row.labels == 0 else "No finite score yet because this metric needs more suitable labels." %}<span class="metric-missing" tabindex="0" data-tooltip="{{ missing_score_reason }}" aria-label="{{ missing_score_reason }}">Ø</span>{% endif %}</td>{% endfor %}
-      </tr>
-    {% endfor %}
-  </tbody>
-</table>
-</div>
-</div>
-{%- endmacro %}
-
 <div id="task-panel"
      hx-get="{{ url_for('task_panel', task_name=task_name) }}"
      hx-trigger="every 5s"
@@ -62,15 +10,5 @@
       <div><dt>hot-store entries <span class="info" tabindex="0" role="img" aria-label="Raw events held in the runtime's bounded in-memory cache. The cache is cleared on restart." data-tooltip="Raw events held in the runtime's bounded in-memory cache. The cache is cleared on restart."></span></dt><dd>{% if hot_store %}{{ hot_store.entries|number }} / {{ hot_store.capacity|number }}{% else %}unavailable{% endif %}</dd></div>
       <div><dt>hot-store hit ratio <span class="info" tabindex="0" role="img" aria-label="Share of raw-event lookups served from memory rather than SQLite since this runtime started." data-tooltip="Share of raw-event lookups served from memory rather than SQLite since this runtime started."></span></dt><dd>{% if hot_store and hot_store.hits + hot_store.misses %}{{ "%.1f"|format(100 * hot_store.hits / (hot_store.hits + hot_store.misses)) }}%{% else %}—{% endif %}</dd></div>
     </dl>
-  </section>
-
-  <section>
-    <h2>Live leaderboard</h2>
-    {{ leaderboard_table(leaderboard, "leaderboard", true) }}
-    {% if recent_leaderboard %}
-      <p class="recent-models-note"><em>Recently uploaded models (less than 3 days old) are listed separately while their metrics accumulate enough examples.</em></p>
-      {{ leaderboard_table(recent_leaderboard, "recent-leaderboard", false) }}
-    {% endif %}
-    {% if not leaderboard and not recent_leaderboard %}<p class="muted">No models are registered for this task.</p>{% endif %}
   </section>
 </div>
