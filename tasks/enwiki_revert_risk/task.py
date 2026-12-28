@@ -2,7 +2,7 @@
 
 Run it through the generic harness:
 
-    uv run everbench debug worker tasks/wiki_liftwing/task.py
+    uv run everbench debug worker tasks/enwiki_revert_risk/task.py
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from everbench.records import LabelInput, Observation
 from everbench.sources import SSESource
 from everbench.tasks import LabelPolicy, TaskDefinition
 
-TASK_NAME = "wiki-liftwing"
+TASK_NAME = "enwiki-revert-risk"
 DESCRIPTION_HTML = """
 <p>Predict whether an English Wikipedia article edit receives MediaWiki’s <code>mw-reverted</code> tag within 48 hours. Edits without that tag by the deadline receive a negative label.</p>
 """
@@ -83,6 +83,7 @@ def edits(*, event: dict):
 
 TASK = TaskDefinition(
     TASK_NAME=TASK_NAME,
+    TITLE="English Wikipedia Revert Risk",
     PROBLEM_TYPE=PROBLEM_TYPE,
     METRICS=METRICS,
     LEADERBOARD_PRIMARY_METRIC=LEADERBOARD_PRIMARY_METRIC,

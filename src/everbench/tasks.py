@@ -14,6 +14,11 @@ from everbench.metrics import metric_definition
 from everbench.sources import Source
 
 TASK_FILENAME = "task.py"
+TASK_ALIASES = {"wiki-liftwing": "enwiki-revert-risk"}
+
+
+def canonical_task_name(*, task_name: str) -> str:
+    return TASK_ALIASES.get(task_name, task_name)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -43,6 +48,7 @@ class TaskDefinition:
     DESCRIPTION_HTML: str
     sources: tuple[Source, ...]
     label_policy: LabelPolicy | None = None
+    TITLE: str | None = None
     LEADERBOARD_PRIMARY_METRIC: str | None = None
     metric_inputs_for: Callable[..., tuple[Any, Any]] | None = None
     __file__: str = ""
@@ -58,6 +64,10 @@ class TaskDefinition:
             raise ValueError("LEADERBOARD_PRIMARY_METRIC must name a configured metric")
         if self.WEEKLY_LEADERBOARD_METRIC not in metric_names:
             raise ValueError("WEEKLY_LEADERBOARD_METRIC must name a configured metric")
+
+    @property
+    def display_name(self) -> str:
+        return self.TITLE or self.TASK_NAME.replace("-", " ").title()
 
     @property
     def weekly_metric(self) -> Any:
@@ -91,7 +101,8 @@ def _load_task(*, task_path: Path) -> TaskDefinition:
 
 
 def load_task_named(*, task_name: str, directory: str | Path = "tasks") -> TaskDefinition:
-    """Find a local task definition by its stable task name."""
+    """Find a local task definition by its name or an existing alias."""
+    task_name = canonical_task_name(task_name=task_name)
     for task_path in task_paths(directory=directory):
         task = load_task(path=task_path)
         if task.TASK_NAME == task_name:
@@ -108,7 +119,7 @@ def discover_tasks(*, directory: str | Path = "tasks", task_names: Iterable[str]
     duplicates = sorted(name for name in set(names) if names.count(name) > 1)
     if duplicates:
         raise ValueError(f"task names must be unique: {', '.join(duplicates)}")
-    requested = set(task_names)
+    requested = {canonical_task_name(task_name=task_name) for task_name in task_names}
     if requested:
         missing = requested - set(names)
         if missing:

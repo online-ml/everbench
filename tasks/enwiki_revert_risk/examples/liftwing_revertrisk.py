@@ -1,4 +1,4 @@
-"""A scoring-only Lift Wing predictor for the wiki-liftwing task."""
+"""Wikimedia’s language-agnostic Revert Risk baseline served through Lift Wing."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Download published Wiki LiftWing archives and replay them locally."""
+"""Download published English Wikipedia Revert Risk archives and replay them locally."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from everbench import archive, artifacts
 from everbench.tasks import load_task
 
 HERE = Path(__file__).resolve().parent
-TASK = "wiki-liftwing"
+TASK = "enwiki-revert-risk"
 ARCHIVE_ENDPOINT = f"/api/tasks/{TASK}/archives"
 CACHE_DIRECTORY = Path.home() / ".cache" / "everbench" / TASK
 
@@ -75,7 +75,7 @@ def evaluate(*, model: Any, archive_path: Path) -> dict[str, Any]:
 
 @click.group()
 def main() -> None:
-    """Download an archive and evaluate a Wiki LiftWing model locally."""
+    """Download an archive and evaluate a model for English Wikipedia Revert Risk locally."""
 
 
 @main.command("download")

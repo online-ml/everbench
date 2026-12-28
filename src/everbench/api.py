@@ -37,7 +37,7 @@ from everbench.db import make_session_factory
 from everbench.metrics import metric_definition
 from everbench.models import PickledModel, validate_model
 from everbench.records import LabelledExample
-from everbench.tasks import TaskDefinition, load_task, load_task_named, task_paths
+from everbench.tasks import TaskDefinition, canonical_task_name, load_task, load_task_named, task_paths
 
 
 def format_duration(seconds: float) -> str:  # noqa: PLR0917 -- external positional protocol
@@ -282,6 +282,11 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
     app.add_template_filter(format_time_until, "time_until")
     app.add_template_global(archive_download_name)
 
+    @app.url_value_preprocessor
+    def resolve_task_alias(_endpoint: str | None, values: dict[str, Any] | None) -> None:  # noqa: PLR0917 -- Flask callback
+        if values and (task_name := values.get("task_name")) is not None:
+            values["task_name"] = canonical_task_name(task_name=task_name)
+
     @app.get("/")
     def dashboard() -> str:
         session = _session()
@@ -289,7 +294,10 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
         now = datetime.now(UTC)
         definitions = (load_task(path=path) for path in task_paths(directory="tasks"))
         boards = {
-            task.TASK_NAME: weekly.leaderboard(session=session, task=task, now=now)
+            task.TASK_NAME: {
+                "title": task.display_name,
+                **weekly.leaderboard(session=session, task=task, now=now),
+            }
             for task in definitions
             if task.TASK_NAME in tasks
         }
@@ -307,6 +315,7 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
         return render_template(
             "task.html",
             task_name=task_name,
+            task_title=task.display_name,
             task_type=task.PROBLEM_TYPE,
             task_source_url=task_source_url(task=task),
             task_description=task.DESCRIPTION_HTML,

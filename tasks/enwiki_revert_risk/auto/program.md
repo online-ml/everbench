@@ -1,4 +1,4 @@
-# Wiki LiftWing autoresearch
+# English Wikipedia Revert Risk autoresearch
 
 Improve the online model that predicts whether an English Wikipedia article edit receives the `mw-reverted` tag within 48 hours.
 
@@ -6,7 +6,7 @@ Improve the online model that predicts whether an English Wikipedia article edit
 
 Start from a clean checkout of `main` and pull with `git pull --ff-only`. Report unexpected local changes before proceeding.
 
-Edit only `tasks/wiki_liftwing/auto/model.py`. Use `prepare.py` and the task definition as fixed inputs. Use dependencies from the current environment. Store archives, candidate sources, and results outside the worktree.
+Edit only `tasks/enwiki_revert_risk/auto/model.py`. Use `prepare.py` and the task definition as fixed inputs. Use dependencies from the current environment. Store archives, candidate sources, and results outside the worktree.
 
 Keep three distinct stages in `model.py`:
 
@@ -25,13 +25,13 @@ An archive week covers edits received from Monday 00:00 UTC until the next Monda
 1. Follow [readme.md](readme.md) to connect to the archive API. Download the latest published week. Save its start date and archive ID and set `ARCHIVE_PATH` to the returned Parquet path. Use that same archive for every replay.
 
    ```bash
-   uv run --locked --no-default-groups python tasks/wiki_liftwing/auto/prepare.py download
+   uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare.py download
    ```
 
 2. Evaluate the starting `model.py` as the baseline. Edit `model.py` for each candidate and repeat the same command. Progressive validation starts from a fresh model, predicts when each edit arrives, and learns when labels resolve.
 
    ```bash
-   uv run --locked --no-default-groups python tasks/wiki_liftwing/auto/prepare.py evaluate --archive "$ARCHIVE_PATH"
+   uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare.py evaluate --archive "$ARCHIVE_PATH"
    ```
 
 3. Try one feature hypothesis per trial when practical. Compare ROCAUC first, then use LogLoss, timings, and simplicity to choose between close results. Use the best saved candidate as the starting point for related trials.

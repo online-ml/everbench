@@ -43,7 +43,7 @@ def engineer_features(*, raw: dict[str, float]) -> dict[str, float]:
     }
 
 
-class WikiLiftwingModel:
+class EnwikiRevertRiskModel:
     """Learn revert probabilities online with a River classifier."""
 
     def __init__(self) -> None:
@@ -58,6 +58,6 @@ class WikiLiftwingModel:
         self.classifier.learn_one(features, bool(label))
 
 
-def build_model() -> WikiLiftwingModel:
+def build_model() -> EnwikiRevertRiskModel:
     """Return a fresh model for each replay."""
-    return WikiLiftwingModel()
+    return EnwikiRevertRiskModel()

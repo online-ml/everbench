@@ -37,7 +37,7 @@ def test_dashboard_lists_known_tasks(*, client: FlaskClient, monkeypatch: pytest
 
 @pytest.mark.parametrize(
     ("task_name", "metric_name", "bigger_is_better"),
-    [("wiki-liftwing", "ROCAUC", True), ("dummy", "LogLoss", False)],
+    [("enwiki-revert-risk", "ROCAUC", True), ("dummy", "LogLoss", False)],
 )
 def test_homepage_renders_configured_weekly_metric(
     *, client: FlaskClient, monkeypatch: pytest.MonkeyPatch, task_name: str, metric_name: str, bigger_is_better: bool
@@ -88,6 +88,21 @@ def test_homepage_renders_configured_weekly_metric(
     assert "test-editor" in response.text
     assert '<td title="128 scored observations">0.853</td>' in response.text
     assert 'aria-label="Score unavailable"' in response.text
+
+
+def test_old_wiki_slug_resolves_to_new_task(*, client: FlaskClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    def archives(*, session, task_name):
+        assert task_name == "enwiki-revert-risk"
+        return []
+
+    monkeypatch.setattr(archive_store, "task_archives", archives)
+    response = client.get("/api/tasks/wiki-liftwing/archives")
+
+    assert response.status_code == 200
+    assert response.json == []
+    dashboard = client.get("/tasks/wiki-liftwing")
+    assert dashboard.status_code == 200
+    assert "English Wikipedia Revert Risk" in dashboard.text
 
 
 def test_task_dashboard_loads_refresh_behavior_and_configured_metrics(*, client: FlaskClient) -> None:
@@ -204,7 +219,7 @@ def test_lower_is_better_first_metric_sorts_ascending() -> None:
 
 
 def test_wiki_primary_metric_sorts_without_changing_saved_metric_configuration() -> None:
-    task = load_task(path="tasks/wiki_liftwing/task.py")
+    task = load_task(path="tasks/enwiki_revert_risk/task.py")
     saved = MetricTracker.fresh(
         problem_type=task.PROBLEM_TYPE,
         prototypes=(metrics.Accuracy(), metrics.F1(), metrics.ROCAUC(), metrics.LogLoss()),

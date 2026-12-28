@@ -7,7 +7,7 @@ export EVERBENCH_DB_POOL_SIZE="${EVERBENCH_DB_POOL_SIZE:-10}"
 everbench migrate
 
 set --
-for task_name in ${EVERBENCH_TASK_NAMES:-wiki-liftwing}; do
+for task_name in ${EVERBENCH_TASK_NAMES:-enwiki-revert-risk}; do
     set -- "$@" --task "$task_name"
 done
 everbench register-tasks "$@"

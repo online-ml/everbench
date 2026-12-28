@@ -426,7 +426,7 @@ def test_weekly_rocauc_uses_scoring_week_and_survives_model_removal(
 ) -> None:
     from everbench import learner
 
-    task = replace(load_task(path="tasks/wiki_liftwing/task.py"), TASK_NAME=f"weekly-rocauc-{uuid4()}")
+    task = replace(load_task(path="tasks/enwiki_revert_risk/task.py"), TASK_NAME=f"weekly-rocauc-{uuid4()}")
     sunday = datetime(2025, 12, 28, 23, 59, tzinfo=UTC)
     monday = sunday + timedelta(minutes=1)
     clock = SimpleNamespace(now=lambda tz: sunday)

@@ -8,7 +8,7 @@ from urllib.error import HTTPError
 import pytest
 
 from everbench.models import PredictionUnavailable
-from tasks.wiki_liftwing.examples import liftwing_revertrisk
+from tasks.enwiki_revert_risk.examples import liftwing_revertrisk
 
 
 def http_error(*, detail: str) -> HTTPError:

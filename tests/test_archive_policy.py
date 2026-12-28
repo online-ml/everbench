@@ -20,7 +20,7 @@ def test_archive_waits_for_the_complete_week() -> None:
 
 def test_september_seventh_week_waits_until_label_delay_plus_one_day() -> None:
     week_start = date(2026, 9, 7)
-    task = load_task(path=Path("tasks/wiki_liftwing/task.py"))
+    task = load_task(path=Path("tasks/enwiki_revert_risk/task.py"))
 
     assert not archive_week_closed(
         week_start=week_start,
@@ -33,7 +33,7 @@ def test_september_seventh_week_waits_until_label_delay_plus_one_day() -> None:
 
 
 def test_archive_minimum_can_extend_task_label_delay() -> None:
-    task = load_task(path=Path("tasks/wiki_liftwing/task.py"))
+    task = load_task(path=Path("tasks/enwiki_revert_risk/task.py"))
 
     assert archive_cutoff(task=task, now=datetime(2026, 9, 21, tzinfo=UTC), minimum_days=7) == datetime(
         2026, 9, 14, tzinfo=UTC

@@ -5,7 +5,7 @@
   <p class="introduction">This is a collection of benchmarks for evaluating machine learning models on infinite streaming tasks. See <a href="https://github.com/online-ml/everbench">source code</a> and <a href="{{ url_for('api_documentation') }}">API documentation</a>.</p>
   {% for task_name, weekly_scores in weekly_boards.items() %}
     <section>
-      <h2><a href="{{ url_for('task_dashboard', task_name=task_name) }}">{{ task_name|replace('-', ' ')|title }}</a></h2>
+      <h2><a href="{{ url_for('task_dashboard', task_name=task_name) }}">{{ weekly_scores.title }}</a></h2>
       {% if weekly_scores.rows %}
         <div class="table-scroll">
           <table class="weekly-leaderboard">

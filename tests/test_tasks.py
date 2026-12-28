@@ -78,8 +78,13 @@ def test_requires_a_configured_weekly_metric(*, tmp_path: Path, setting: str, er
         load_task(path=path)
 
 
+def test_discovers_renamed_wiki_task_from_old_config() -> None:
+    (task,) = discover_tasks(task_names=("wiki-liftwing",))
+    assert task.TASK_NAME == "enwiki-revert-risk"
+
+
 def test_wiki_task_accepts_a_live_reverted_tag_event() -> None:
-    task = load_task(path="tasks/wiki_liftwing/task.py")
+    task = load_task(path="tasks/enwiki_revert_risk/task.py")
     event = {
         "database": "enwiki",
         "rev_id": 123,

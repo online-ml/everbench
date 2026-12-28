@@ -15,7 +15,7 @@ When upgrading an existing installation, stop workers before running `everbench 
 Run the benchmark worker in one terminal:
 
 ```bash
-uv run everbench debug worker tasks/wiki_liftwing/task.py
+uv run everbench debug worker tasks/enwiki_revert_risk/task.py
 ```
 
 Run the web server in another terminal:

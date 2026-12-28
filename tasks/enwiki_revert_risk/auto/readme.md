@@ -1,4 +1,4 @@
-# Wiki LiftWing autoresearch
+# English Wikipedia Revert Risk autoresearch
 
 Test new features for predicting whether a Wikipedia edit will be reverted. The agent edits only [model.py](model.py). [prepare.py](prepare.py) downloads an archive and evaluates candidates on your laptop. [program.md](program.md) defines the experiment rules.
 
@@ -14,13 +14,13 @@ From the worktree root in another terminal, download the latest published archiv
 
 ```bash
 export EVERBENCH_URL=http://127.0.0.1:8001
-uv run --locked --no-default-groups python tasks/wiki_liftwing/auto/prepare.py download
+uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare.py download
 ```
 
 Set `ARCHIVE_PATH` to the `path` in the download output. Replay the starting model to print ROCAUC, LogLoss, prediction and label counts, and timings.
 
 ```bash
-uv run --locked --no-default-groups python tasks/wiki_liftwing/auto/prepare.py evaluate --archive "$ARCHIVE_PATH"
+uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare.py evaluate --archive "$ARCHIVE_PATH"
 ```
 
 ## Run an agent
