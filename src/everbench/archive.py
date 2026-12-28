@@ -10,14 +10,16 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from functools import lru_cache, partial
+from itertools import chain
 from pathlib import Path
 from typing import Any
 
+from river.metrics import ROCAUC
 from sqlalchemy.orm import Session, sessionmaker
 
 from everbench import archive_store
 from everbench.config import CONFIG
-from everbench.metrics import MetricTracker
+from everbench.metrics import ExactROCAUC, MetricTracker
 from everbench.models import PickledModel, metric_inputs_for, prediction_for
 from everbench.records import LabelledExample
 from everbench.replay import read_examples, replay
@@ -114,18 +116,31 @@ def archive_size(*, location: str) -> int:
     return Path(location).stat().st_size
 
 
-def replay_archive(*, task: TaskDefinition, uploaded_model: Any, path: Path | bytes) -> dict[str, Any]:
+def replay_archive(
+    *, task: TaskDefinition, uploaded_model: Any, path: Path | bytes, warmup_path: Path | bytes | None = None
+) -> dict[str, Any]:
     """Backtest an uploaded model against an archive.
 
-    An event creates a prediction at ``event_available_at``. Its label only
-    affects metrics and learning at ``label_available_at``. This preserves the
-    delayed-feedback semantics of the live benchmark rather than treating each
-    archived row as an immediately labelled example.
+    Ordered archives replay receipt and resolution in their recorded order.
+    Warm-up observations contribute to learning and the scored archive supplies
+    the metric population. Legacy archives replay using their timestamps.
     """
     model = PickledModel(model_id="backtest", model=uploaded_model)
     tracker = MetricTracker.fresh(problem_type=task.PROBLEM_TYPE, prototypes=task.METRICS)
+    remaining = read_examples(path=path)
+    first = next(remaining, None)
+    observations = chain(() if first is None else (first,), remaining)
+    ordered = first is not None and first.observation_order is not None
+    if warmup_path is not None:
+        if not ordered:
+            raise ValueError("warm-up requires archives with recorded availability order")
+        observations = chain(read_examples(path=warmup_path, score=False), observations)
+    if ordered:
+        for name, metric in tracker.metrics.items():
+            if isinstance(metric, ROCAUC):
+                tracker.metrics[name] = ExactROCAUC(pos_val=metric.pos_val)
     result = replay(
-        observations=read_examples(path=path),
+        observations=observations,
         predict=partial(prediction_for, task=task, model=model),
         score=lambda *, target, prediction: tracker.update(
             y_true=target,
@@ -134,7 +149,7 @@ def replay_archive(*, task: TaskDefinition, uploaded_model: Any, path: Path | by
         ),
         learn=model.learn_one if model.supports_learning else None,
     )
-    return {
+    report = {
         "predictions": result.predictions,
         "labels": tracker.observations,
         "metrics": tracker.values(),
@@ -144,11 +159,18 @@ def replay_archive(*, task: TaskDefinition, uploaded_model: Any, path: Path | by
             "total": result.predict_seconds + result.learn_seconds,
         },
     }
+    if ordered:
+        report.update(
+            targets=result.targets,
+            warmup_predictions=result.warmup_predictions,
+            unavailable_predictions=result.unavailable_predictions,
+        )
+    return report
 
 
-def _record(*, row: dict) -> dict:
+def _record(*, row: dict, format_version: int) -> dict:
     """Use JSON strings for task-varying raw event payloads while keeping tabular columns."""
-    return {
+    record = {
         "event_id": row["event_id"],
         # ``event_sequence`` makes same-timestamp replay deterministic. It is
         # the durable ordering assigned when Everbench accepted the event.
@@ -159,6 +181,14 @@ def _record(*, row: dict) -> dict:
         "label_reason": row["reason"],
         "label_available_at": row["available_at"].isoformat(),
     }
+    if format_version == 2:
+        record.update(
+            observation_order=row["observation_order"],
+            resolution_order=row["resolution_order"],
+            label_source_at=record["label_available_at"],
+            label_available_at=row["ready_at"].isoformat(),
+        )
+    return record
 
 
 def _publish_records(*, task_name: str, week_start: date, records: list[dict]) -> PublishedArchive:
@@ -209,7 +239,14 @@ def archive_once(*, sessions: sessionmaker[Session], task: TaskDefinition) -> in
         rows = archive_store.archive_rows(session=session, task_name=task.TASK_NAME, week_start=week_start)
     if not rows:
         return 0
-    records = [_record(row=row) for row in rows]
+    has_replay_order = all(
+        row["observation_order"] is not None and row["resolution_order"] is not None and row["ready_at"] is not None
+        for row in rows
+    )
+    format_version = 2 if has_replay_order else 1
+    if has_replay_order:
+        rows.sort(key=lambda row: row["observation_order"])
+    records = [_record(row=row, format_version=format_version) for row in rows]
     published = _publish_records(task_name=task.TASK_NAME, week_start=week_start, records=records)
     event_ids = [record["event_id"] for record in records]
     with sessions.begin() as session:
@@ -222,6 +259,7 @@ def archive_once(*, sessions: sessionmaker[Session], task: TaskDefinition) -> in
             row_count=published.row_count,
             byte_size=published.byte_size,
             label_count=sum(row["y"] is not None for row in rows),
+            format_version=format_version,
         )
         if not inserted:
             existing = archive_store.archive_for_week(session=session, task_name=task.TASK_NAME, event_date=week_start)

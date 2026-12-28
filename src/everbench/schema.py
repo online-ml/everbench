@@ -96,6 +96,7 @@ class BenchmarkEvent(Base):
     task_name: Mapped[str] = mapped_column(String, primary_key=True)
     event_id: Mapped[str] = mapped_column(String, primary_key=True)
     sequence: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    replay_order: Mapped[int | None] = mapped_column(BigInteger)
     event_time: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False)
     event: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE)
     inserted_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=func.now())
@@ -137,6 +138,8 @@ class ReadyLabel(Base):
     task_name: Mapped[str] = mapped_column(String, primary_key=True)
     event_id: Mapped[str] = mapped_column(String, primary_key=True)
     sequence: Mapped[int] = mapped_column(BigInteger, nullable=False, unique=True)
+    replay_order: Mapped[int | None] = mapped_column(BigInteger)
+    ready_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     has_target: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="true")
 
 
@@ -303,6 +306,7 @@ class ArchiveManifest(Base):
     row_count: Mapped[int] = mapped_column(Integer, nullable=False)
     label_count: Mapped[int | None] = mapped_column(Integer)
     byte_size: Mapped[int | None] = mapped_column(BigInteger)
+    format_version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=func.now())
 
 

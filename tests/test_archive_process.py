@@ -8,10 +8,12 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import pyarrow.parquet as pq
+
 from everbench import event_store
 from everbench.db import make_session_factory
 from everbench.records import Observation
-from everbench.schema import Base, BenchmarkEvent
+from everbench.schema import ArchiveManifest, Base, BenchmarkEvent
 
 
 def test_archive_once_command_publishes_and_purges_in_child(*, tmp_path: Path) -> None:
@@ -28,10 +30,11 @@ def test_archive_once_command_publishes_and_purges_in_child(*, tmp_path: Path) -
         event = session.get(BenchmarkEvent, {"task_name": "dummy", "event_id": "old"})
         assert event is not None
         event.inserted_at = old
+        source_label_at = old + timedelta(minutes=5)
         event_store.add_labels(
             session=session,
             task_name="dummy",
-            labels=[event_store.LabelInput(event_id="old", y=1, reason="test")],
+            labels=[event_store.LabelInput(event_id="old", y=1, reason="test", available_at=source_label_at)],
             policy=None,
         )
 
@@ -48,5 +51,10 @@ def test_archive_once_command_publishes_and_purges_in_child(*, tmp_path: Path) -
 
     with sessions() as session:
         assert session.get(BenchmarkEvent, {"task_name": "dummy", "event_id": "old"}) is None
-    assert len(list((tmp_path / "archives").rglob("*.parquet"))) == 1
+        manifest = session.query(ArchiveManifest).one()
+        assert manifest.format_version == 2
+        (row,) = pq.read_table(manifest.path).to_pylist()
+    assert row["observation_order"] < row["resolution_order"]
+    assert row["label_source_at"] == source_label_at.isoformat()
+    assert datetime.fromisoformat(row["label_available_at"]) > source_label_at
     sessions.kw["bind"].dispose()

@@ -64,7 +64,7 @@ def test_task_rename_preserves_linked_rows(*, tmp_path: Path, monkeypatch: pytes
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     config.set_main_option("path_separator", "os")
     command.stamp(config, "0024_weekly_rocauc")
-    command.upgrade(config, "head")
+    command.upgrade(config, "0025_rename_enwiki_task")
 
     with sessions() as session:
         assert reporting.task_names(session=session) == ["dummy", new]

@@ -128,6 +128,7 @@ def test_task_dashboard_identifies_archive_downloads_by_filename(
                 content_sha256="abc123def456789",
                 row_count=42,
                 byte_size=2048,
+                format_version=2,
             )
         ],
     )
@@ -142,7 +143,13 @@ def test_task_dashboard_identifies_archive_downloads_by_filename(
     catalog = client.get("/api/tasks/dummy/archives")
     assert catalog.status_code == 200
     assert catalog.json == [
-        {"week_start": "2026-08-31", "content_sha256": "abc123def456789", "row_count": 42, "byte_size": 2048}
+        {
+            "week_start": "2026-08-31",
+            "content_sha256": "abc123def456789",
+            "row_count": 42,
+            "byte_size": 2048,
+            "format_version": 2,
+        }
     ]
 
 

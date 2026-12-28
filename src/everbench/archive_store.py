@@ -88,9 +88,11 @@ def archive_rows(*, session: Session, task_name: str, week_start: date) -> list[
     rows = session.execute(
         text(
             f"""SELECT event.event_id, event.sequence, event.event_time, event.inserted_at, event.event,
-                      label.y, label.reason, label.available_at
+                      event.replay_order AS observation_order, label.y, label.reason, label.available_at,
+                      ready.replay_order AS resolution_order, ready.ready_at
                FROM benchmark_events AS event
                JOIN benchmark_labels AS label USING (task_name, event_id)
+               LEFT JOIN benchmark_ready_labels AS ready USING (task_name, event_id)
                WHERE event.task_name = :task_name
                  AND event.inserted_at >= :start AND event.inserted_at < :end
                  AND NOT EXISTS (
@@ -108,6 +110,7 @@ def archive_rows(*, session: Session, task_name: str, week_start: date) -> list[
             event_time=UTCDateTime(),
             inserted_at=UTCDateTime(),
             available_at=UTCDateTime(),
+            ready_at=UTCDateTime(),
         ),
         {"task_name": task_name, "start": start, "end": end},
     ).mappings()
@@ -124,6 +127,7 @@ def record_archive(
     row_count: int,
     byte_size: int,
     label_count: int | None = None,
+    format_version: int = 1,
 ) -> bool:
     inserted = session.scalar(
         insert(ArchiveManifest)
@@ -135,6 +139,7 @@ def record_archive(
             row_count=row_count,
             byte_size=byte_size,
             label_count=row_count if label_count is None else label_count,
+            format_version=format_version,
         )
         .on_conflict_do_nothing(index_elements=["task_name", "event_date"])
         .returning(ArchiveManifest.content_sha256)

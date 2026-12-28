@@ -37,6 +37,7 @@ def add_events(
     if not events:
         return []
     sequences = allocate_sequence(session=session, name="events", count=len(events))
+    replay_orders = allocate_sequence(session=session, name="replay", count=len(events))
     statement = (
         insert(BenchmarkEvent)
         .values(
@@ -45,10 +46,11 @@ def add_events(
                     "task_name": task_name,
                     "event_id": event.event_id,
                     "sequence": sequence,
+                    "replay_order": replay_order,
                     "event_time": datetime.fromtimestamp(event.timestamp, UTC),
                     "event": event.payload,
                 }
-                for event, sequence in zip(events, sequences, strict=True)
+                for event, sequence, replay_order in zip(events, sequences, replay_orders, strict=True)
             ]
         )
         .on_conflict_do_nothing(index_elements=["task_name", "event_id"])
@@ -104,6 +106,7 @@ def _mark_ready_labels(*, session: Session, task_name: str, event_ids: list[str]
                 & (BenchmarkEvent.event_id == BenchmarkLabel.event_id),
             )
             .where(BenchmarkLabel.task_name == task_name, BenchmarkLabel.event_id.in_(event_ids))
+            .order_by(BenchmarkEvent.sequence)
         )
     )
     if not labels:
@@ -114,13 +117,22 @@ def _mark_ready_labels(*, session: Session, task_name: str, event_ids: list[str]
         )
     )
     sequences = allocate_sequence(session=session, name="ready_labels", count=len(labels))
+    replay_orders = allocate_sequence(session=session, name="replay", count=len(labels))
+    ready_at = datetime.now(UTC)
     return list(
         session.scalars(
             insert(ReadyLabel)
             .values(
                 [
-                    {"task_name": task_name, "event_id": event_id, "sequence": sequence, "has_target": y is not None}
-                    for (event_id, y), sequence in zip(labels, sequences, strict=True)
+                    {
+                        "task_name": task_name,
+                        "event_id": event_id,
+                        "sequence": sequence,
+                        "replay_order": replay_order,
+                        "ready_at": ready_at,
+                        "has_target": y is not None,
+                    }
+                    for (event_id, y), sequence, replay_order in zip(labels, sequences, replay_orders, strict=True)
                 ]
             )
             .on_conflict_do_nothing(index_elements=["task_name", "event_id"])

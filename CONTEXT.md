@@ -16,9 +16,15 @@ _Avoid_: Default negative, expired event
 The moment at which the observation's input was measured. It determines the forecast's target time, independently of when processing completes.
 _Avoid_: Insertion time
 
-**Archive week**
+**Observation week**:
+The Monday-to-Monday UTC interval in which Everbench accepts an observation.
+A later resolution belongs to the observation's week.
 
-One immutable Parquet file per task for each completed UTC availability week. Backtests reveal targets at their original availability times.
+**Resolution readiness**:
+The point at which Everbench has both an observation and its final outcome available to the learner.
+
+**Archive week**:
+The immutable record of a task's observations for one completed observation week and their resolutions.
 
 **Model snapshot**
 

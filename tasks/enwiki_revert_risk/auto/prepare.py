@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 import runpy
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -31,8 +31,8 @@ def _check_download(*, path: Path, byte_size: int | None, row_count: int) -> Non
             raise ValueError(f"{path.name} has an unexpected row count")
 
 
-def download_data(*, base_url: str, directory: Path) -> dict[str, Any]:
-    """Cache the latest published archive and return its identity and local path."""
+def download_data(*, base_url: str, directory: Path, week_start: date | None = None) -> dict[str, Any]:
+    """Cache a published archive and return its identity and local path."""
     with httpx.Client(base_url=base_url, timeout=60, trust_env=False) as client:
         response = client.get(ARCHIVE_ENDPOINT)
         response.raise_for_status()
@@ -40,7 +40,13 @@ def download_data(*, base_url: str, directory: Path) -> dict[str, Any]:
         if not manifests:
             raise ValueError(f"{TASK} has no published archives")
 
-        manifest = manifests[0]
+        manifest = (
+            manifests[0]
+            if week_start is None
+            else next((entry for entry in manifests if entry["week_start"] == week_start.isoformat()), None)
+        )
+        if manifest is None:
+            raise ValueError(f"{TASK} has no published archive for {week_start}")
         week_start = date.fromisoformat(manifest["week_start"])
         content_sha256 = manifest["content_sha256"]
         if re.fullmatch(r"[a-f0-9]{64}", content_sha256) is None:
@@ -67,10 +73,10 @@ def download_data(*, base_url: str, directory: Path) -> dict[str, Any]:
     return {**manifest, "path": str(path)}
 
 
-def evaluate(*, model: Any, archive_path: Path) -> dict[str, Any]:
+def evaluate(*, model: Any, archive_path: Path, warmup_path: Path | None = None) -> dict[str, Any]:
     """Run Everbench's delayed predict-then-learn replay on a fresh model."""
     task = load_task(path=HERE.parent / "task.py")
-    return archive.replay_archive(task=task, uploaded_model=model, path=archive_path)
+    return archive.replay_archive(task=task, uploaded_model=model, path=archive_path, warmup_path=warmup_path)
 
 
 @click.group()
@@ -83,10 +89,13 @@ def main() -> None:
 @click.option(
     "--directory", type=click.Path(path_type=Path, file_okay=False), default=CACHE_DIRECTORY, show_default=True
 )
-def download_command(*, base_url: str, directory: Path) -> None:
-    """Cache the latest published archive and print its metadata as JSON."""
+@click.option("--week-start", type=click.DateTime(formats=["%Y-%m-%d"]))
+def download_command(*, base_url: str, directory: Path, week_start: datetime | None) -> None:
+    """Cache a published archive and print its metadata as JSON."""
     try:
-        download = download_data(base_url=base_url, directory=directory)
+        download = download_data(
+            base_url=base_url, directory=directory, week_start=week_start.date() if week_start else None
+        )
     except (httpx.HTTPError, OSError, ValueError) as error:
         raise click.ClickException(str(error)) from error
     click.echo(json.dumps(download, indent=2))
@@ -94,13 +103,14 @@ def download_command(*, base_url: str, directory: Path) -> None:
 
 @main.command("evaluate")
 @click.option("--archive", "archive_path", type=click.Path(path_type=Path, exists=True, dir_okay=False), required=True)
+@click.option("--warmup", "warmup_path", type=click.Path(path_type=Path, exists=True, dir_okay=False))
 @click.option(
     "--model", "model_path", type=click.Path(path_type=Path, exists=True, dir_okay=False), default=HERE / "model.py"
 )
-def evaluate_command(*, archive_path: Path, model_path: Path) -> None:
+def evaluate_command(*, archive_path: Path, warmup_path: Path | None, model_path: Path) -> None:
     """Print the progressive validation results for a fresh model."""
     model = runpy.run_path(str(model_path))["build_model"]()
-    result = evaluate(model=model, archive_path=archive_path)
+    result = evaluate(model=model, archive_path=archive_path, warmup_path=warmup_path)
     result["model_bytes"] = len(artifacts.dumps(model=model))
     click.echo(json.dumps(result, indent=2, allow_nan=False))
 

@@ -23,6 +23,16 @@ Set `ARCHIVE_PATH` to the `path` in the download output. Replay the starting mod
 uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare.py evaluate --archive "$ARCHIVE_PATH"
 ```
 
+Format 2 archives record the order in which observations and resolutions became available. Replays use that order and compute exact ROC AUC. Format 1 archives use their recorded timestamps and the original approximate ROCAUC.
+
+To reproduce a replay with a prior week of warm-up, use `download --week-start YYYY-MM-DD` for the preceding Monday. Then pass its Parquet path to the evaluator.
+
+```bash
+uv run --locked --no-default-groups python tasks/enwiki_revert_risk/auto/prepare.py evaluate --archive "$ARCHIVE_PATH" --warmup "$WARMUP_PATH"
+```
+
+Use the same scored archive and warm-up archive for every model in a comparison. The learner receives both weeks' observations and resolutions. Metrics cover the scored archive.
+
 ## Run an agent
 
 Start your coding agent from the same worktree and ask it to follow [program.md](program.md). It can try as many candidates as fit in one hour. Replays use the same archive, and results stay outside the worktree.
