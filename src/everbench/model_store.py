@@ -455,12 +455,17 @@ def save_pickle_snapshot(
     return artifact_record
 
 
-def active_model_count(*, session: Session, task_name: str) -> int:
+def active_uploaded_model_count(*, session: Session, task_name: str) -> int:
     return int(
         session.scalar(
             select(func.count())
             .select_from(ModelRegistration)
-            .where(ModelRegistration.task_name == task_name, ModelRegistration.active)
+            .join(ModelArtifact, ModelArtifact.artifact_id == ModelRegistration.artifact_id)
+            .where(
+                ModelRegistration.task_name == task_name,
+                ModelRegistration.active,
+                ModelArtifact.metadata_["reference"].as_boolean().is_not(True),
+            )
         )
         or 0
     )

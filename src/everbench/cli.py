@@ -146,10 +146,14 @@ def migrate() -> None:
 )
 @click.option("--task", "task_names", multiple=True, help="Register only the named task (repeatable).")
 def register_tasks_command(*, tasks_directory: str, task_names: tuple[str, ...]) -> None:
-    """Register deployed task definitions for the dashboard."""
+    """Register deployed task definitions and their reference models."""
+    from everbench.weather_registration import register_weather_models
+
     tasks = discover_tasks(directory=tasks_directory, task_names=task_names)
     with make_session_factory().begin() as session:
         reporting.register_tasks(session=session, task_names=[task.TASK_NAME for task in tasks])
+        for task in tasks:
+            register_weather_models(session=session, task_name=task.TASK_NAME)
 
 
 @debug.command()
