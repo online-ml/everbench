@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
 
+import httpx
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -15,7 +16,7 @@ from everbench.records import Observation
 from everbench.schema import Base, BenchmarkLabel
 from everbench.sources import PollingSource, SnapshotSource, SourceMessage
 from everbench.tasks import load_task_named
-from everbench.weather import parse_buoy, parse_metar, with_lags
+from everbench.weather import airport_reports, parse_buoy, parse_metar, with_lags
 from everbench.weather_models import names
 from everbench.weather_registration import register_weather_models
 
@@ -71,6 +72,24 @@ def test_metar_matches_the_next_slot_and_does_not_substitute_special_reports(*, 
         assert label is not None
         assert (label.event_id, label.y) == (start.event_id, True)
     engine.dispose()
+
+
+def test_live_metar_only_emits_the_latest_report_per_airport() -> None:
+    origin = datetime(2026, 12, 22, 16, tzinfo=UTC)
+    row = {
+        "icaoId": "KSFO",
+        "metarType": "METAR",
+        "visib": "10+",
+        "obsTime": (origin - timedelta(minutes=4)).timestamp(),
+        "reportTime": origin.isoformat(),
+    }
+    next_at = origin + timedelta(hours=1)
+    target = {**row, "reportTime": next_at.isoformat(), "obsTime": next_at.timestamp(), "visib": 2}
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=[target, row]))
+    with httpx.Client(transport=transport) as client:
+        (latest,) = airport_reports(client=client)
+    assert latest.timestamp == next_at.timestamp()
+    assert latest.payload["measurements"]["visibility_mi_change_60m"] == -8
 
 
 def test_snapshot_source_uses_durable_watermarks_and_ignores_stale_reports(*, monkeypatch: pytest.MonkeyPatch) -> None:

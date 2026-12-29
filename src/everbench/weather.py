@@ -174,7 +174,10 @@ def airport_reports(*, client: httpx.Client) -> Iterator[Observation]:
     response.raise_for_status()
     if response.status_code == 204:
         return
-    yield from with_lags(reports=valid_metars(rows=response.json()), lags=AIRPORT_LAGS)
+    latest = {
+        report.entity_key: report for report in with_lags(reports=valid_metars(rows=response.json()), lags=AIRPORT_LAGS)
+    }
+    yield from latest.values()
 
 
 def valid_metars(*, rows: Iterable[dict]) -> Iterator[Observation]:

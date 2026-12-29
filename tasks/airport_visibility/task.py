@@ -15,6 +15,6 @@ TASK = TaskDefinition(
         "<p>Predict the probability of visibility below three statute miles in the next scheduled hourly "
         "METAR at the same US airport. A missing or unreadable target report leaves the forecast unscored.</p>"
     ),
-    sources=(SnapshotSource(name="awc-metar", interval_seconds=180, max_age_seconds=4200, poll=airport_reports),),
+    sources=(SnapshotSource(name="awc-metar", interval_seconds=180, max_age_seconds=3600, poll=airport_reports),),
     label_policy=LabelPolicy(delay_seconds=3600, grace_seconds=1800),
 )
