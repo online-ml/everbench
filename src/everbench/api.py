@@ -375,6 +375,7 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
                 "class_definition": class_definition,
                 "class_name": class_name,
                 "replayable": replayable,
+                "reference": False,
             }
             artifact_record = model_store.store_artifact(
                 session=session, payload=payload, signature=signature, metadata=metadata
@@ -385,10 +386,12 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
             )
             model_store.lock_model_registrations(session=session, task_name=task_name)
             existing = model_store.model_registration(session=session, task_name=task_name, model_id=model_id.strip())
-            if (existing is None or not existing.active) and model_store.active_model_count(
+            if (existing is None or not existing.active) and model_store.active_uploaded_model_count(
                 session=session, task_name=task_name
             ) >= runtime_config.max_active_models_per_task:
-                raise ValueError(f"a task may have at most {runtime_config.max_active_models_per_task} active models")
+                raise ValueError(
+                    f"a task may have at most {runtime_config.max_active_models_per_task} active uploaded models"
+                )
             registration, created = model_store.register_model(
                 session=session,
                 task_name=task_name,

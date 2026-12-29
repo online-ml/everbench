@@ -11,7 +11,7 @@ export EVERBENCH_DB_POOL_SIZE="${EVERBENCH_DB_POOL_SIZE:-10}"
 .venv/bin/everbench migrate
 
 set --
-for task_name in ${EVERBENCH_TASK_NAMES:-enwiki-revert-risk}; do
+for task_name in ${EVERBENCH_TASK_NAMES:-enwiki-revert-risk buoy-wave-height airport-visibility}; do
     set -- "$@" --task "$task_name"
 done
 .venv/bin/everbench register-tasks "$@"
