@@ -36,7 +36,7 @@ from everbench.db import make_session_factory
 from everbench.metrics import metric_definition
 from everbench.models import PickledModel, validate_model
 from everbench.records import LabelledExample
-from everbench.tasks import TaskDefinition, canonical_task_name, load_task, load_task_named, task_paths
+from everbench.tasks import canonical_task_name, load_task, load_task_named, task_paths
 
 
 def format_duration(seconds: float) -> str:  # noqa: PLR0917 -- external positional protocol
@@ -158,23 +158,31 @@ def task_source_url(*, task) -> str:
     return f"https://github.com/online-ml/everbench/blob/main/{relative_path}"
 
 
-def task_snapshot(*, session: Session, task: TaskDefinition) -> dict[str, Any]:
-    task_name = task.TASK_NAME
-    heartbeats = [
-        heartbeat for heartbeat in reporting.worker_health(session=session) if heartbeat.task_name == task_name
-    ]
-    runtime = next((heartbeat for heartbeat in heartbeats if heartbeat.role == "task-runtime"), None)
-    hot_store: dict[str, int] | None = None
+def _runtime_detail(*, session: Session, task_name: str) -> dict[str, Any]:
+    runtime = max(
+        (
+            heartbeat
+            for heartbeat in reporting.worker_health(session=session)
+            if heartbeat.task_name == task_name and heartbeat.role == "task-runtime"
+        ),
+        key=lambda heartbeat: heartbeat.last_seen_at,
+        default=None,
+    )
     if runtime and runtime.detail:
         try:
             detail = json.loads(runtime.detail)
-            candidate = detail.get("hot_store") if isinstance(detail, dict) else None
-            hot_store = candidate if isinstance(candidate, dict) else None
+            if isinstance(detail, dict):
+                return detail
         except ValueError:
-            hot_store = None
+            pass
+    return {}
+
+
+def task_snapshot(*, session: Session, task_name: str, runtime_detail: dict[str, Any]) -> dict[str, Any]:
+    hot_store = runtime_detail.get("hot_store")
     return {
         "stats": reporting.task_stats(session=session, task_name=task_name),
-        "hot_store": hot_store,
+        "hot_store": hot_store if isinstance(hot_store, dict) else None,
     }
 
 
@@ -229,6 +237,7 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
     def task_dashboard(*, task_name: str) -> str:
         task = task_or_404(task_name=task_name)
         session = _session()
+        detail = _runtime_detail(session=session, task_name=task_name)
         return render_template(
             "task.html",
             task_name=task_name,
@@ -236,17 +245,42 @@ def create_app(*, config: RuntimeConfig | None = None, session_factory: sessionm
             task_type=task.PROBLEM_TYPE,
             task_source_url=task_source_url(task=task),
             task_description=task.DESCRIPTION_HTML,
-            weekly_scores=weekly.leaderboard(session=session, task=task, now=datetime.now(UTC)),
+            weekly_scores=weekly.leaderboard(
+                session=session, task=task, now=datetime.now(UTC), live_scores=detail.get("live_scores")
+            ),
             archives=archive_store.task_archives(session=session, task_name=task_name),
-            **task_snapshot(session=session, task=task),
+            **task_snapshot(session=session, task_name=task_name, runtime_detail=detail),
         )
+
+    @app.get("/tasks/<task_name>/leaderboard")
+    def task_leaderboard(*, task_name: str) -> Response:
+        task = task_or_404(task_name=task_name)
+        session = _session()
+        detail = _runtime_detail(session=session, task_name=task_name)
+        response = make_response(
+            render_template(
+                "_weekly_leaderboard.html",
+                task_name=task_name,
+                weekly_scores=weekly.leaderboard(
+                    session=session, task=task, now=datetime.now(UTC), live_scores=detail.get("live_scores")
+                ),
+            )
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/tasks/<task_name>/panel")
     def task_panel(*, task_name: str) -> Response:
         """HTML fragment polled by HTMX on the task dashboard."""
-        task = task_or_404(task_name=task_name)
+        task_or_404(task_name=task_name)
+        session = _session()
+        detail = _runtime_detail(session=session, task_name=task_name)
         response = make_response(
-            render_template("_task_panel.html", task_name=task_name, **task_snapshot(session=_session(), task=task))
+            render_template(
+                "_task_panel.html",
+                task_name=task_name,
+                **task_snapshot(session=session, task_name=task_name, runtime_detail=detail),
+            )
         )
         response.headers["Cache-Control"] = "no-store"
         return response

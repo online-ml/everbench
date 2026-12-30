@@ -24,6 +24,7 @@ from everbench.db import release_sqlite_file_cache
 from everbench.heartbeat import Heartbeat
 from everbench.hotstore import HotStore
 from everbench.learner import learner
+from everbench.live_scores import LiveScores
 from everbench.tasks import TaskDefinition
 
 
@@ -162,6 +163,7 @@ def run_task(
     """
     stop = stop or threading.Event()
     hot = HotStore(capacity=CONFIG.hot_event_capacity, max_event_bytes=CONFIG.hot_event_max_bytes)
+    live_scores = LiveScores(task=task)
     failures: queue.SimpleQueue[Failure] = queue.SimpleQueue()
 
     def archive() -> None:
@@ -255,6 +257,15 @@ def run_task(
                 name="learner",
             ),
             threading.Thread(
+                target=_supervised(
+                    stop=stop,
+                    failures=failures,
+                    name="live-scores",
+                    target=lambda: live_scores.run(sessions=sessions, stop=stop),
+                ),
+                name="live-scores",
+            ),
+            threading.Thread(
                 target=_supervised(stop=stop, failures=failures, name="archiver", target=archive), name="archiver"
             ),
             threading.Thread(
@@ -265,7 +276,7 @@ def run_task(
     )
 
     def detail() -> str:
-        return json.dumps({"hot_store": hot.stats()})
+        return json.dumps({"hot_store": hot.stats(), "live_scores": live_scores.snapshot})
 
     with (
         _shutdown_signals(stop=stop, enabled=install_signal_handlers),

@@ -55,7 +55,7 @@ def test_task_page_renders_configured_weekly_metric(
         task = replace(task, METRICS=(metrics.LogLoss(),), WEEKLY_LEADERBOARD_METRIC=metric_name)
     monkeypatch.setattr(api, "load_task_named", lambda *, task_name: task)
 
-    def weekly_scores(*, session, task, now):
+    def weekly_scores(*, session, task, now, live_scores):
         assert task.TASK_NAME == task_name
         return {
             "metric_name": metric_name,
@@ -65,6 +65,7 @@ def test_task_page_renders_configured_weekly_metric(
             "current_week": current,
             "pending_weeks": {current},
             "ranking_week": prior,
+            "live_weeks": {current},
             "rows": [
                 {
                     "model_id": "test-editor",
@@ -73,7 +74,7 @@ def test_task_page_renders_configured_weekly_metric(
                     "missing": {missing: "Legacy archive"},
                     "scores": {
                         prior: {"value": 0.8532, "observations": 128},
-                        current: {"value": 0.812, "observations": 48},
+                        current: {"value": 0.812, "observations": 48, "provisional": True},
                     },
                 },
                 {
@@ -100,7 +101,12 @@ def test_task_page_renders_configured_weekly_metric(
     assert response.text.count('<th scope="colgroup" colspan="2">2026</th>') == 1
     assert '<time datetime="2027-01-04" title="Week of 2027-01-04 UTC">W01</time>' in response.text
     assert '<time datetime="2026-12-28" title="Week of 2026-12-28 UTC">W53</time>' in response.text
-    assert '<td class="week-in-progress" title="48 scored observations">0.812</td>' in response.text
+    assert f'hx-get="/tasks/{task_name}/leaderboard"' in response.text
+    assert "W01</time> <small>Live</small>" in response.text
+    assert '<td class="week-in-progress" title="48 scored observations (provisional)">0.812</td>' in response.text
+    fragment = client.get(f"/tasks/{task_name}/leaderboard")
+    assert fragment.headers["Cache-Control"] == "no-store"
+    assert '<td class="week-in-progress" title="48 scored observations (provisional)">0.812</td>' in fragment.text
     assert f'data-model-dialog-url="/tasks/{task_name}/models/test-editor/detail"' in response.text
     assert 'data-model-dialog-heading="api-reference"' in response.text
     assert "Recorded API predictions" not in response.text

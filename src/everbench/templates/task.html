@@ -8,7 +8,9 @@
     {% if archives %}<a href="#archives">download past data</a>{% endif %}
   </p>
   <div class="description">{{ task_description|safe }}</div>
-  {% include "_weekly_leaderboard.html" %}
+  <div id="weekly-leaderboard" hx-get="{{ url_for('task_leaderboard', task_name=task_name) }}" hx-trigger="every 30s">
+    {% include "_weekly_leaderboard.html" %}
+  </div>
   {% include "_task_panel.html" %}
   <dialog class="model-dialog" data-persistent-model-dialog>
     <form method="dialog"><button class="dialog-close" aria-label="Close model dialog">×</button></form>

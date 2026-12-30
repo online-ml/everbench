@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections import Counter
 from datetime import UTC, date, datetime, time, timedelta
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from everbench.live_scores import LiveLeaderboard
 from everbench.model_store import weekly_registrations
 from everbench.records import utc_week_start
 from everbench.schema import ArchiveManifest, BenchmarkEvent, LabelSchedule, WeeklyModelScore
@@ -20,6 +21,7 @@ class _ScoreCell(TypedDict):
     observations: int
     targets: int
     complete: bool
+    provisional: NotRequired[bool]
 
 
 class _ModelRow(TypedDict):
@@ -50,7 +52,9 @@ def _waiting_status(
     return "Awaiting scoring"
 
 
-def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dict:
+def leaderboard(
+    *, session: Session, task: TaskDefinition, now: datetime, live_scores: LiveLeaderboard | None = None
+) -> dict:
     """Read eight weeks of scores without scanning events, labels, or artifacts."""
     metric = task.weekly_metric
     metric_name = task.WEEKLY_LEADERBOARD_METRIC
@@ -129,6 +133,29 @@ def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dic
         ),
         current,
     )
+    live_weeks: set[date] = set()
+    if live_scores and live_scores["metric_name"] == metric_name:
+        open_weeks = {week.isoformat(): week for week in pending_weeks}
+        live_models = {
+            (model_id, created.isoformat()): row for (model_id, created), row in models.items() if row["active"]
+        }
+        for live in live_scores["scores"]:
+            week = open_weeks.get(live["week"])
+            row = live_models.get((live["model_id"], live["created_at"]))
+            if week is None or row is None or week in row["scores"] or not live["observations"]:
+                continue
+            row["scores"][week] = {
+                "value": live["value"],
+                "observations": live["observations"],
+                "targets": live["observations"],
+                "complete": False,
+                "provisional": True,
+            }
+            if live["value"] is None:
+                row["missing"][week] = f"Metric unavailable ({live['observations']:,} scored observations)"
+            else:
+                live_weeks.add(week)
+
     direction = -1 if metric.bigger_is_better else 1
     rows = []
     for (model_id, created_at), model in models.items():
@@ -142,7 +169,11 @@ def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dic
                     recorded=model["recorded"],
                 )
         ranking_cell = model["scores"].get(ranking_week)
-        ranking_score = ranking_cell["value"] if ranking_cell and ranking_cell["complete"] else None
+        ranking_score = (
+            ranking_cell["value"]
+            if ranking_cell and (ranking_cell["complete"] or ranking_cell.get("provisional"))
+            else None
+        )
         rows.append(
             {
                 "model_id": model_id,
@@ -161,5 +192,6 @@ def leaderboard(*, session: Session, task: TaskDefinition, now: datetime) -> dic
         "current_week": current,
         "pending_weeks": pending_weeks,
         "ranking_week": ranking_week,
+        "live_weeks": live_weeks,
         "rows": rows,
     }

@@ -1,6 +1,7 @@
 let updatedAt = Date.now();
 const updated = document.querySelector('[data-updated]');
 let modelDetailRequest;
+let leaderboardScroll = 0;
 
 function updateAge() {
   const seconds = Math.max(0, (Date.now() - updatedAt) / 1000);
@@ -22,10 +23,20 @@ function updateRelativeTimes() {
   });
 }
 
+document.body.addEventListener('htmx:beforeSwap', event => {
+  if (event.detail.target.id === 'weekly-leaderboard') {
+    leaderboardScroll = event.detail.target.querySelector('.table-scroll')?.scrollLeft ?? 0;
+  }
+});
+
 document.body.addEventListener('htmx:afterSwap', event => {
   if (event.detail.target.id === 'task-panel') {
     updatedAt = Date.now();
     updateAge();
+  }
+  if (event.detail.target.id === 'weekly-leaderboard') {
+    const table = event.detail.target.querySelector('.table-scroll');
+    if (table) table.scrollLeft = leaderboardScroll;
   }
   updateRelativeTimes();
 });

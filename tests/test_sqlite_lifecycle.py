@@ -7,7 +7,9 @@ import sys
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from math import log
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from typing import Any, cast
 from uuid import uuid4
@@ -22,6 +24,7 @@ from everbench import archive, archive_store, artifacts, event_store, model_stor
 from everbench.config import CONFIG
 from everbench.db import make_session_factory
 from everbench.learner import learn_once
+from everbench.live_scores import LiveScores
 from everbench.models import PredictionUnavailable
 from everbench.records import Observation, utc_week_start
 from everbench.schema import (
@@ -656,6 +659,101 @@ def test_weekly_reference_scores_recorded_predictions_with_partial_coverage(
         (row,) = view["rows"]
         assert row["active"] and row["recorded"]
         assert row["scores"][week] == {"value": 1.0, "observations": 2, "targets": 3, "complete": False}
+
+
+@pytest.mark.parametrize(
+    ("directory", "predictions", "targets", "expected"),
+    [
+        ("buoy_wave_height", (1.0, 3.0), (2.0, 6.0), 2.0),
+        ("airport_visibility", (0.8, 0.2), (True, False), -log(0.8)),
+        ("enwiki_revert_risk", (0.8, 0.2), (True, False), 1.0),
+    ],
+)
+def test_live_scores_use_the_forecast_week_and_refresh_as_labels_arrive(
+    *, sessions: sessionmaker[Session], directory: str, predictions: tuple, targets: tuple, expected: float
+) -> None:
+    task = replace(load_task(path=f"tasks/{directory}/task.py"), TASK_NAME=f"live-{uuid4()}")
+    start = datetime(2026, 12, 28, tzinfo=UTC)
+    now = start + timedelta(minutes=10)
+    event_times = {
+        "sunday": start - timedelta(minutes=1),
+        "first": start,
+        "second": start,
+        "unavailable": start,
+        "skipped": start,
+    }
+    with sessions.begin() as session:
+        payload = artifacts.dumps(model=WorkingModel())
+        artifact = model_store.store_artifact(
+            session=session, payload=payload, signature=artifacts.sign(payload=payload), metadata={}
+        )
+        registration, _ = model_store.register_model(
+            session=session, task_name=task.TASK_NAME, model_id="test", owner="test", artifact_id=artifact.artifact_id
+        )
+        registration.created_at = start - timedelta(days=1)
+        event_store.add_events(
+            session=session,
+            task_name=task.TASK_NAME,
+            events=[
+                Observation(event_id=event_id, timestamp=timestamp.timestamp(), payload={})
+                for event_id, timestamp in event_times.items()
+            ],
+        )
+        event_store.add_predictions(
+            session=session,
+            task_name=task.TASK_NAME,
+            model_id="test",
+            predictions={
+                "first": predictions[0],
+                "second": predictions[1],
+                "sunday": predictions[1],
+                "unavailable": predictions[0],
+            },
+        )
+        event_store.add_prediction_skips(
+            session=session, task_name=task.TASK_NAME, model_id="test", event_ids=["skipped"]
+        )
+        event_store.add_labels(
+            session=session,
+            task_name=task.TASK_NAME,
+            labels=[
+                event_store.LabelInput(event_id="first", y=targets[0], reason="test", available_at=now),
+                event_store.LabelInput(event_id="unavailable", y=None, reason="test", available_at=now),
+                event_store.LabelInput(event_id="skipped", y=targets[0], reason="test", available_at=now),
+            ],
+        )
+
+    scorer = LiveScores(task=task)
+    scorer.refresh(sessions=sessions, now=now, stop=Event())
+    (initial,) = scorer.snapshot["scores"]
+    assert initial["observations"] == 1
+    if directory == "enwiki_revert_risk":
+        assert initial["value"] is None
+
+    with sessions.begin() as session:
+        event_store.add_labels(
+            session=session,
+            task_name=task.TASK_NAME,
+            labels=[
+                event_store.LabelInput(event_id="sunday", y=targets[1], reason="test", available_at=now),
+                event_store.LabelInput(event_id="second", y=targets[1], reason="test", available_at=now),
+            ],
+        )
+
+    scorer.refresh(sessions=sessions, now=now, stop=Event())
+    scorer.refresh(sessions=sessions, now=now, stop=Event())
+    with sessions() as session:
+        view = weekly.leaderboard(session=session, task=task, now=now, live_scores=scorer.snapshot)
+    (row,) = view["rows"]
+    current = row["scores"][start.date()]
+    assert current["value"] == pytest.approx(expected)
+    assert current["observations"] == 2
+    assert current["provisional"]
+    assert row["scores"][(start - timedelta(weeks=1)).date()]["observations"] == 1
+
+    restarted = LiveScores(task=task)
+    restarted.refresh(sessions=sessions, now=now, stop=Event())
+    assert restarted.snapshot == scorer.snapshot
 
 
 def test_weekly_leaderboard_ranks_the_configured_metric(*, sessions: sessionmaker[Session]) -> None:
